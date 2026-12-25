@@ -3,7 +3,7 @@ const { db, tx } = require('../lib/db');
 const { requireAuth, requireAdmin, confirmPin } = require('../lib/auth');
 const { getSettings, isRouting } = require('../lib/settings');
 const { notify, adminIds } = require('../lib/notify');
-const { addDays, todayLocal, localParts } = require('../lib/time');
+const { TZ, addDays, todayLocal, localParts } = require('../lib/time');
 const { encrypt, decrypt, keyInEnv } = require('../lib/vault');
 const { buildAchFile } = require('../lib/nacha');
 const { buildPaystubPdf } = require('../lib/paystub-pdf');
@@ -138,7 +138,7 @@ router.get('/api/payroll', requireAuth, requireAdmin, (req, res) => {
            COALESCE(SUM(s.gross_cents), 0) AS gross_cents, COALESCE(SUM(s.net_cents), 0) AS net_cents
     FROM pay_runs r LEFT JOIN pay_stubs s ON s.run_id = r.id GROUP BY r.id ORDER BY r.pay_date DESC, r.id DESC
   `).all();
-  res.json({ people, runs, key_in_env: keyInEnv });
+  res.json({ people, runs, key_in_env: keyInEnv, time_zone: TZ, time_zone_set: !!process.env.APP_TZ });
 });
 
 router.put('/api/payroll/people/:id/rate', requireAuth, requireAdmin, (req, res) => {

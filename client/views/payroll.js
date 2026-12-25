@@ -22,7 +22,7 @@ function adminOnly() {
 
 export async function renderPayroll() {
   if (!adminOnly()) return;
-  const { people, runs, key_in_env: keyInEnv } = await api('/api/payroll');
+  const { people, runs, key_in_env: keyInEnv, time_zone: tz, time_zone_set: tzSet } = await api('/api/payroll');
   const waiting = people.filter((p) => p.bank_status === 'pending');
   const s = state.settings;
   const bankReady = s.ach_bank_name && s.ach_bank_routing && s.ach_origin_id && s.ach_company_id;
@@ -35,6 +35,7 @@ export async function renderPayroll() {
         Call or ask them in person before confirming.</span>
         <button class="btn small" data-verify="${p.id}">Confirm</button>
       </div>`).join('')}
+    ${tzSet ? '' : `<div class="review-banner">Days are being counted in <b>${esc(tz)}</b> time because <b>APP_TZ</b> isn't set on the server. The wrong zone can put hours on the wrong day and change overtime.</div>`}
     <button class="btn" id="new-run">Start a payroll</button>
     <p class="hint">Builds paystubs from the approved timesheet. If Paychex still runs your payroll, keep issuing paystubs and deposits there: running both would pay and report people twice.</p>
 

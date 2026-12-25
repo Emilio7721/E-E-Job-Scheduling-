@@ -1,6 +1,7 @@
 import { shell } from '../core/shell.js';
 import { state } from '../core/state.js';
 import { render } from '../core/router.js';
+import { isNative } from '../core/native.js';
 import { openModal, closeModal, toast } from '../core/ui.js';
 import { api, esc, dateKey, fmtDate, fmtMoney, toCents } from '../core/util.js';
 
@@ -19,7 +20,7 @@ export function showTipCode(link, title, subtitle = '') {
     </div>
     <div class="actions">
       <button class="btn secondary" id="tip-copy">${navigator.share ? 'Share link' : 'Copy link'}</button>
-      <button class="btn secondary" id="tip-print">Print</button>
+      ${isNative() ? '' : '<button class="btn secondary" id="tip-print">Print</button>'}
       <button class="btn" id="tip-close">Done</button>
     </div>`);
   modal.querySelector('#tip-copy').onclick = async () => {
@@ -28,7 +29,8 @@ export function showTipCode(link, title, subtitle = '') {
       else { await navigator.clipboard.writeText(link.url); toast('Link copied'); }
     } catch (err) { if (err.name !== 'AbortError') toast(link.url); }
   };
-  modal.querySelector('#tip-print').onclick = () => window.print();
+  const print = modal.querySelector('#tip-print'); // a phone app's web view has no printing
+  if (print) print.onclick = () => window.print();
   modal.querySelector('#tip-close').onclick = closeModal;
 }
 
