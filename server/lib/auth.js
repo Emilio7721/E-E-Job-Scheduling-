@@ -70,15 +70,22 @@ function clientIp(req) {
   return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
 }
 async function pinLockedOut(req, res) {
-  const now = Date.now();
-  const { n } = await db.get(`
-    INSERT INTO pin_failures AS f (ip, n, started_ms) VALUES (?, 1, ?)
-    ON CONFLICT (ip) DO UPDATE SET
-      n = CASE WHEN f.started_ms < ? THEN 1 ELSE f.n + 1 END,
-      started_ms = CASE WHEN f.started_ms < ? THEN excluded.started_ms ELSE f.started_ms END
-    RETURNING n
-  `, clientIp(req), now, now - WINDOW_MS, now - WINDOW_MS);
-  if (n <= MAX_FAILURES) return false;
+  // Takes one of the places left, or none when they are all taken: being turned
+  // away is not a wrong guess. The second try is for a crew signing in at the
+  // same moment, whose places free up as soon as their PINs are accepted.
+  for (const wait of [0, 600]) {
+    if (wait) await new Promise((resolve) => { setTimeout(resolve, wait); });
+    const now = Date.now();
+    const place = await db.get(`
+      INSERT INTO pin_failures AS f (ip, n, started_ms) VALUES (?, 1, ?)
+      ON CONFLICT (ip) DO UPDATE SET
+        n = CASE WHEN f.started_ms < ? THEN 1 ELSE f.n + 1 END,
+        started_ms = CASE WHEN f.started_ms < ? THEN excluded.started_ms ELSE f.started_ms END
+      WHERE f.n < ? OR f.started_ms < ?
+      RETURNING n
+    `, clientIp(req), now, now - WINDOW_MS, now - WINDOW_MS, MAX_FAILURES, now - WINDOW_MS);
+    if (place) return false;
+  }
   res.status(429).json({ error: 'Too many attempts — wait a few minutes' });
   return true;
 }

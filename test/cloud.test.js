@@ -26,6 +26,17 @@ test('many servers, one database', async (t) => {
     assert.equal((await db.all('SELECT * FROM pin_failures')).length, 0);
   });
 
+  await t.test('a whole crew signing in at once from one wifi all get in', async () => {
+    const wifi = client('203.0.113.5');
+    const signIn = (pin) => wifi('POST', '/api/auth/login', { pin });
+    assert.deepEqual(new Set(await statuses(Array.from({ length: 30 }, () => signIn(bo.pin)))), new Set([200]));
+    // Being turned away is not a wrong guess: 15 wrong ones, then a crowd.
+    await statuses(Array.from({ length: 15 }, () => signIn('00000')));
+    assert.deepEqual(new Set(await statuses(Array.from({ length: 20 }, () => signIn(bo.pin)))), new Set([429]));
+    assert.equal((await db.get('SELECT n FROM pin_failures WHERE ip = ?', '203.0.113.5')).n, 15);
+    await db.run('DELETE FROM pin_failures WHERE ip = ?', '203.0.113.5');
+  });
+
   await t.test('two people doing the same thing at once: it happens once', async () => {
     await bo('POST', '/api/hour-requests', { starts_at: '2026-11-03T17:00:00.000Z', ends_at: '2026-11-03T21:00:00.000Z' });
     const { id } = await db.get('SELECT MAX(id) AS id FROM hour_requests');
