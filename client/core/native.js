@@ -11,6 +11,8 @@ const platform = () => window.Capacitor.getPlatform(); // 'ios' | 'android'
 const TOKEN_KEY = 'ee-device-token';
 let listening = null;
 
+// Returned inside an object on purpose: a Capacitor plugin answers to every
+// method name, `then` included, so awaiting one directly never finishes.
 async function plugin() {
   const { PushNotifications } = await import('@capacitor/push-notifications');
   listening ||= Promise.all([
@@ -24,7 +26,7 @@ async function plugin() {
     }),
   ]);
   await listening;
-  return PushNotifications;
+  return { push: PushNotifications };
 }
 
 // Only offered once the server holds the Apple / Google credentials: without
@@ -32,7 +34,7 @@ async function plugin() {
 export const nativePushReady = () => isNative() && !!state.nativePush?.[platform()];
 
 export async function enableNativePush() {
-  const push = await plugin();
+  const { push } = await plugin();
   const { receive } = await push.requestPermissions();
   if (receive !== 'granted') return false;
   await push.register();
@@ -40,7 +42,7 @@ export async function enableNativePush() {
 }
 
 export async function disableNativePush() {
-  const push = await plugin();
+  const { push } = await plugin();
   const token = localStorage.getItem(TOKEN_KEY);
   if (token) await api('/api/push/device', { method: 'DELETE', body: { token } }).catch(() => {});
   localStorage.removeItem(TOKEN_KEY);
@@ -48,7 +50,8 @@ export async function disableNativePush() {
 }
 
 export async function nativePushState() {
-  const { receive } = await (await plugin()).checkPermissions();
+  const { push } = await plugin();
+  const { receive } = await push.checkPermissions();
   return { permission: receive, enabled: receive === 'granted' && !!localStorage.getItem(TOKEN_KEY) };
 }
 
