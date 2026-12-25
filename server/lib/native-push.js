@@ -1,5 +1,4 @@
 const crypto = require('node:crypto');
-const http2 = require('node:http2');
 
 /* Alerts for the App Store and Play Store builds. Web push does not exist
    inside a native app, so those phones are reached the platform's own way:
@@ -37,39 +36,23 @@ function apnsAuth() { // Apple wants a token reused for 20–60 minutes, not min
   return apnsToken.value;
 }
 
-let session = null; // one HTTP/2 connection carries every message
-function apnsSession() {
-  if (session && !session.closed && !session.destroyed) return session;
-  session = http2.connect(apns.host);
-  session.on('error', () => session?.destroy());
-  session.on('goaway', () => session?.close());
-  session.setTimeout(5 * 60 * 1000, () => session?.close());
-  session.unref();
-  return session;
-}
-
-// Resolves to 'ok', or 'gone' when the app was removed from that phone.
-function sendApple(token, { title, body, url, tag }) {
-  return new Promise((resolve, reject) => {
-    const req = apnsSession().request({
-      ':method': 'POST', ':path': `/3/device/${token}`,
-      authorization: `bearer ${apnsAuth()}`,
+// 'ok', or 'gone' when the app was removed from that phone. Apple only speaks
+// HTTP/2, which Cloudflare's fetch negotiates by itself.
+async function sendApple(token, { title, body, url, tag }) {
+  const res = await fetch(`${apns.host}/3/device/${token}`, {
+    method: 'POST',
+    headers: {
+      authorization: `bearer ${apnsAuth()}`, 'Content-Type': 'application/json',
       'apns-topic': apns.topic, 'apns-push-type': 'alert', 'apns-priority': '10',
       'apns-expiration': String(Math.floor(Date.now() / 1000) + 86400),
-    });
-    let status = 0;
-    let text = '';
-    req.setTimeout(15000, () => req.close());
-    req.on('response', (h) => { status = h[':status']; });
-    req.on('data', (d) => { text += d; });
-    req.on('error', reject);
-    req.on('close', () => {
-      if (status === 200) resolve('ok');
-      else if (status === 410 || /BadDeviceToken|Unregistered/.test(text)) resolve('gone');
-      else reject(new Error(`APNs ${status || 'timeout'} ${text}`));
-    });
-    req.end(JSON.stringify({ aps: { alert: { title, body }, sound: 'default', 'thread-id': tag }, url }));
+    },
+    body: JSON.stringify({ aps: { alert: { title, body }, sound: 'default', 'thread-id': tag }, url }),
+    signal: AbortSignal.timeout(15000),
   });
+  if (res.ok) return 'ok';
+  const text = await res.text();
+  if (res.status === 410 || /BadDeviceToken|Unregistered/.test(text)) return 'gone';
+  throw new Error(`APNs ${res.status} ${text.slice(0, 200)}`);
 }
 
 /* ---------------------------------- android --------------------------------- */
@@ -82,8 +65,8 @@ if (process.env.FCM_SERVICE_ACCOUNT) {
 const androidReady = !!(google?.client_email && google?.private_key && google?.project_id);
 const FCM_HOST = process.env.FCM_HOST || 'https://fcm.googleapis.com';
 
-let googleToken = { value: null, until: 0 };
-function googleAuth() {
+let googleToken = { value: '', until: 0 };
+async function googleAuth() {
   if (Date.now() < googleToken.until) return googleToken.value;
   const iat = Math.floor(Date.now() / 1000);
   const tokenUri = google.token_uri || 'https://oauth2.googleapis.com/token';
@@ -91,17 +74,14 @@ function googleAuth() {
     iss: google.client_email, aud: tokenUri, iat, exp: iat + 3600,
     scope: 'https://www.googleapis.com/auth/firebase.messaging',
   }, pem(google.private_key));
-  const value = fetch(tokenUri, {
+  const res = await fetch(tokenUri, {
     method: 'POST',
     body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }),
     signal: AbortSignal.timeout(15000),
-  }).then(async (r) => {
-    if (!r.ok) throw new Error(`Google sign-in ${r.status}`);
-    return (await r.json()).access_token;
   });
-  googleToken = { value, until: Date.now() + 50 * 60 * 1000 };
-  value.catch(() => { googleToken.until = 0; });
-  return value;
+  if (!res.ok) throw new Error(`Google sign-in ${res.status}`);
+  googleToken = { value: (await res.json()).access_token, until: Date.now() + 50 * 60 * 1000 };
+  return googleToken.value;
 }
 
 async function sendAndroid(token, { title, body, url, tag }) {

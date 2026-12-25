@@ -4,24 +4,20 @@ const push = require('./push');
 /* The lists every screen leans on. Each has its own endpoint, and
    /api/bootstrap sends them all at once so opening the app is one round trip. */
 
-function listUsers(viewer) {
+async function listUsers(viewer) {
   if (viewer.role !== 'admin') {
-    return db.prepare('SELECT id, name, email, phone, role, position_id, color FROM users ORDER BY name').all();
+    return db.all('SELECT id, name, email, phone, role, position_id, color FROM users ORDER BY name');
   }
-  const devices = push.deviceCounts();
-  return db.prepare('SELECT id, name, email, phone, role, position_id, color, pin, worker_id FROM users ORDER BY name').all()
+  const devices = await push.deviceCounts();
+  return (await db.all('SELECT id, name, email, phone, role, position_id, color, pin, worker_id FROM users ORDER BY name'))
     .map((u) => ({ ...u, devices: devices.get(u.id) || 0 }));
 }
 
-const listVenues = () => db.prepare('SELECT * FROM venues WHERE archived = 0 ORDER BY name').all();
-const listRoles = () => db.prepare('SELECT * FROM roles WHERE archived = 0 ORDER BY name').all();
-const listPositions = () => db.prepare('SELECT * FROM positions WHERE archived = 0 ORDER BY name').all();
-const listAttire = () => db.prepare(
-  'SELECT id, name, description, color, photo_path IS NOT NULL AS has_photo FROM attire WHERE archived = 0 ORDER BY name'
-).all();
-const listNotifications = (userId) => db.prepare(
-  'SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 50'
-).all(userId);
+const listVenues = async () => db.all('SELECT * FROM venues WHERE archived = 0 ORDER BY name');
+const listRoles = async () => db.all('SELECT * FROM roles WHERE archived = 0 ORDER BY name');
+const listPositions = async () => db.all('SELECT * FROM positions WHERE archived = 0 ORDER BY name');
+const listAttire = async () => db.all('SELECT id, name, description, color, (photo_path IS NOT NULL)::int AS has_photo FROM attire WHERE archived = 0 ORDER BY name');
+const listNotifications = async (userId) => db.all('SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 50', userId);
 
 // One row per channel this person is in — last message, unread count and, for a
 // DM, the other person's name — in a single query however many channels exist.
@@ -44,12 +40,12 @@ function shapeChannel({ body, created_at, user_name, message_id, ...channel }) {
   return { ...channel, last_message: message_id ? { body, created_at, user_name } : null };
 }
 
-function channelSummary(channelId, userId) {
-  return shapeChannel(db.prepare(`${CHANNELS_QUERY} AND c.id = ?`).get(userId, channelId));
+async function channelSummary(channelId, userId) {
+  return shapeChannel(await db.get(`${CHANNELS_QUERY} AND c.id = ?`, userId, channelId));
 }
 
-function listChannels(userId) {
-  return db.prepare(`${CHANNELS_QUERY} ORDER BY COALESCE(m.created_at, '') DESC`).all(userId).map(shapeChannel);
+async function listChannels(userId) {
+  return (await db.all(`${CHANNELS_QUERY} ORDER BY COALESCE(m.created_at, '') DESC`, userId)).map(shapeChannel);
 }
 
 module.exports = {

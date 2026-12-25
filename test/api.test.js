@@ -90,7 +90,7 @@ test('the app', async (t) => {
 
   await t.test('removing a person leaves no broken references', async () => {
     assert.equal((await boss('DELETE', `/api/users/${bo.id}`)).status, 200);
-    assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0);
+    assert.equal((await db.all('SELECT * FROM shift_assignees WHERE user_id = ?', bo.id)).length, 0);
     assert.equal((await bo('GET', '/api/me')).status, 401);
   });
 });

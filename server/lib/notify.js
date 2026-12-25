@@ -1,4 +1,4 @@
-const { db, tx } = require('./db');
+const { db } = require('./db');
 const push = require('./push');
 const events = require('./events');
 
@@ -16,33 +16,34 @@ const NOTIF_CATEGORIES = {
   admin: 'Admin alerts (responses, requests, signatures)',
 };
 
-function notifPrefs(userId) {
-  const row = db.prepare('SELECT notif_prefs FROM users WHERE id = ?').get(userId);
+function readPrefs(raw) {
   const prefs = Object.fromEntries(Object.keys(NOTIF_CATEGORIES).map((k) => [k, true]));
-  if (row?.notif_prefs) {
-    try { Object.assign(prefs, JSON.parse(row.notif_prefs)); } catch { /* fall back to defaults */ }
+  if (raw) {
+    try { Object.assign(prefs, JSON.parse(raw)); } catch { /* fall back to defaults */ }
   }
   return prefs;
 }
+const notifPrefs = async (userId) => readPrefs((await db.get('SELECT notif_prefs FROM users WHERE id = ?', userId))?.notif_prefs);
 
-function wantsPush(userId, category) {
-  if (!category) return true;
-  return notifPrefs(userId)[category] !== false;
+// Which of these people want this kind of alert on their phone.
+async function wantPush(userIds, category) {
+  return (await db.all('SELECT id, notif_prefs FROM users WHERE id = ANY(?::bigint[])', userIds))
+    .filter((u) => readPrefs(u.notif_prefs)[category] !== false).map((u) => u.id);
 }
 
-function notify(userIds, { title, body = '', url = '/', category = 'jobs' }) {
+async function notify(userIds, { title, body = '', url = '/', category = 'jobs' }) {
   const ids = [...new Set(userIds)];
   if (!ids.length) return;
-  const insert = db.prepare('INSERT INTO notifications (user_id, title, body, url) VALUES (?, ?, ?, ?)');
-  const rows = tx(() => ids.map((id) => Number(insert.run(id, title, body, url).lastInsertRowid)));
-  ids.forEach((userId, i) => {
-    events.sendTo(userId, 'notification', { id: rows[i], title, body, url });
-    if (wantsPush(userId, category)) push.pushToUser(userId, { title, body, url }).catch(() => {});
-  });
+  const rows = await db.all(`
+    INSERT INTO notifications (user_id, title, body, url)
+    SELECT u.id, ?::text, ?::text, ?::text FROM users u WHERE u.id = ANY(?::bigint[]) RETURNING id, user_id
+  `, title, body, url, ids);
+  for (const { id, user_id } of rows) events.sendTo(user_id, 'notification', { id, title, body, url });
+  push.pushTo(await wantPush(ids, category), { title, body, url });
 }
 
-function adminIds(except = null) {
-  return db.prepare(`SELECT id FROM users WHERE role = 'admin'`).all().map((r) => r.id).filter((id) => id !== except);
+async function adminIds(except = null) {
+  return (await db.all(`SELECT id FROM users WHERE role = 'admin'`)).map((r) => r.id).filter((id) => id !== except);
 }
 
-module.exports = { NOTIF_CATEGORIES, notifPrefs, wantsPush, notify, adminIds };
+module.exports = { NOTIF_CATEGORIES, notifPrefs, wantPush, notify, adminIds };

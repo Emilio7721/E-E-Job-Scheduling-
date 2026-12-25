@@ -23,7 +23,7 @@ export const state = {
   shifts: [],
   chatChannel: null,
   chatMessages: [],
-  es: null,
+  live: null, // the open connection for live updates
   installPrompt: null, // Android's one-tap install, while it is on offer
   nativePush: {},
 };

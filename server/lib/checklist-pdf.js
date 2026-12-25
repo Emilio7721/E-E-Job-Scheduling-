@@ -1,7 +1,6 @@
-const fs = require('node:fs');
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const { fmtStamp, utcIso, weekDays, weekEnd } = require('./time');
-const { PNG_MAGIC } = require('./uploads');
+const { PNG_MAGIC, readFile } = require('./uploads');
 
 /* ---------------------------- the weekly PDF -------------------------------- */
 /* One week of filled-in checklists as a paper record: every submission, every
@@ -173,10 +172,10 @@ function answerText(field, value) {
   return String(value);
 }
 
-async function embedStoredImage(pdf, filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return null;
+async function embedStoredImage(pdf, name) {
   try {
-    const bytes = await fs.promises.readFile(filePath);
+    const bytes = await readFile(name);
+    if (!bytes) return null;
     const isPng = bytes.subarray(0, 8).toString('hex') === PNG_MAGIC;
     return isPng ? await pdf.embedPng(bytes) : await pdf.embedJpg(bytes);
   } catch { return null; }

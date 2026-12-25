@@ -2,10 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const http = require('node:http');
-const http2 = require('node:http2');
-require('./helper');
 
-/* Stand-ins for Apple and Google that check what a real one would. */
+/* Stand-ins for Apple and Google that check what a real one would, except that
+   Apple's only speaks HTTP/2, which this can't show. */
 const listen = (s) => new Promise((r) => { s.listen(0, '127.0.0.1', () => r(`http://127.0.0.1:${s.address().port}`)); });
 const part = (jwt, i) => JSON.parse(Buffer.from(jwt.split('.')[i], 'base64url'));
 
@@ -15,7 +14,7 @@ test('alerts reach the iPhone and Android apps', async () => {
   const pem = (k) => k.privateKey.export({ type: 'pkcs8', format: 'pem' });
   const seen = {};
 
-  const apple = http2.createServer((req, res) => {
+  const apple = http.createServer((req, res) => {
     let raw = '';
     req.on('data', (d) => { raw += d; }).on('end', () => {
       const jwt = req.headers.authorization.slice(7);
@@ -65,5 +64,4 @@ test('alerts reach the iPhone and Android apps', async () => {
   assert.equal(await sendNative('android', 'old', msg), 'gone');
   apple.close();
   google.close();
-  setImmediate(() => process.exit()); // the client keeps its HTTP/2 connection for reuse
 });

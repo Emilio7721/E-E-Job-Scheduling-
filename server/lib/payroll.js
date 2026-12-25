@@ -63,28 +63,27 @@ function computeStub(stub, ytd, payDate) {
 }
 
 // What this person was paid earlier in the pay date's calendar year.
-function ytdBefore(userId, run) {
-  const row = db.prepare(`
+async function ytdBefore(userId, run) {
+  const row = await db.get(`
     SELECT s.ytd FROM pay_stubs s JOIN pay_runs r ON r.id = s.run_id
     WHERE s.user_id = ? AND r.status = 'final' AND r.id != ?
       AND substr(r.pay_date, 1, 4) = ? AND r.pay_date <= ?
     ORDER BY r.pay_date DESC, r.id DESC LIMIT 1
-  `).get(userId, run.id || 0, run.pay_date.slice(0, 4), run.pay_date);
+  `, userId, run.id || 0, run.pay_date.slice(0, 4), run.pay_date);
   return row ? JSON.parse(row.ytd) : {};
 }
 
 // Hours worked in a period of whole workweeks, split the way California pays
 // them. Refuses while any punch is still running or waiting for approval.
-function periodHours(start, end) {
+async function periodHours(start, end) {
   // SQL narrows by UTC; the exact local-day test happens here.
-  const rows = db.prepare(`${TIME_ENTRY_QUERY} WHERE t.clock_in >= ? AND t.clock_in < ?`)
-    .all(`${addDays(start, -1)}T00:00:00.000Z`, `${addDays(end, 2)}T00:00:00.000Z`)
+  const rows = (await db.all(`${TIME_ENTRY_QUERY} WHERE t.clock_in >= ? AND t.clock_in < ?`, `${addDays(start, -1)}T00:00:00.000Z`, `${addDays(end, 2)}T00:00:00.000Z`))
     .filter((e) => { const { date } = localParts(e.clock_in); return date >= start && date <= end; });
 
   const open = rows.filter((e) => !e.clock_out).length;
   const pending = rows.filter((e) => e.clock_out && !e.approved).length;
   // Hours somebody sent in that nobody has answered would silently go unpaid.
-  const asked = db.prepare(`SELECT starts_at FROM hour_requests WHERE status = 'pending'`).all()
+  const asked = (await db.all(`SELECT starts_at FROM hour_requests WHERE status = 'pending'`))
     .filter((r) => { const { date } = localParts(r.starts_at); return date >= start && date <= end; }).length;
   if (open || pending || asked) {
     return {

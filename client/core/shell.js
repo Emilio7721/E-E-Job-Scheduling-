@@ -190,7 +190,7 @@ export async function signOut() {
   // Stop this phone's alerts first: the next person to sign in may not be you.
   if (isNative()) await disableNativePush().catch(() => {});
   await api('/api/auth/logout', { method: 'POST' });
-  state.es?.close();
+  state.live?.stop();
   state.me = null;
   location.hash = '';
   renderAuth();

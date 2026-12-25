@@ -1,95 +1,60 @@
-const fs = require('node:fs');
-const path = require('node:path');
 const express = require('express');
-const compression = require('compression');
-const { db, DATA_DIR } = require('./lib/db');
-const { verifyToken, tokenFromReq } = require('./lib/auth');
-const events = require('./lib/events');
+const { db, withSession } = require('./lib/db');
 
-const ROOT = path.join(__dirname, '..');
-const DIST = path.join(ROOT, 'dist');
+/* The whole API and the public tip page. Everything else — the app's own page,
+   scripts, icons — is served by Cloudflare straight from dist/. */
 
 const app = express();
 app.disable('x-powered-by');
-// How many proxies sit in front (Railway, Caddy, nginx): lets req.ip and
-// req.secure describe the real visitor instead of the proxy.
-app.set('trust proxy', process.env.TRUST_PROXY === undefined ? 1 : Number(process.env.TRUST_PROXY) || false);
+app.set('trust proxy', true); // only Cloudflare can reach this, and worker/index.js sets the headers it reads
 
 app.use((req, res, next) => {
   res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN' });
   if (req.path.startsWith('/api/')) res.set('Cache-Control', 'no-cache');
   next();
 });
-
-/* ---------------------------------- static --------------------------------- */
-/* Served before anything else. The build names every script and stylesheet by
-   its content and compresses it once, so phones keep them forever and the
-   server never compresses the same file twice. */
-
-const TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
-app.get('/assets/:file', (req, res) => {
-  const { file } = req.params;
-  const type = TYPES[path.extname(file)];
-  if (!type || !/^[\w.-]+$/.test(file)) return res.status(404).end();
-  const encoding = req.acceptsEncodings('br', 'gzip');
-  const suffix = { br: '.br', gzip: '.gz' }[encoding] || '';
-  res.set({ 'Content-Type': type, 'Cache-Control': 'public, max-age=31536000, immutable', Vary: 'Accept-Encoding' });
-  if (suffix) res.set('Content-Encoding', encoding);
-  res.sendFile(file + suffix, { root: path.join(DIST, 'assets'), cacheControl: false }, (err) => {
-    if (err && !res.headersSent) { res.removeHeader('Content-Encoding'); res.set('Cache-Control', 'no-store').status(404).end(); }
-  });
-});
-
-app.use(compression({
-  filter: (req, res) => !/event-stream/.test(res.getHeader('Content-Type') || '') && compression.filter(req, res),
-}));
-app.use(express.static(DIST, { index: false, maxAge: 0 }));
-app.use(express.static(path.join(ROOT, 'public'), { index: false, maxAge: '1d' }));
-
-/* ----------------------------------- api ----------------------------------- */
-
 app.use(express.json({ limit: '20mb' })); // uploaded documents and signature PNGs arrive as base64
 
-// What a platform health check should hit. The catch-all below serves the app
-// shell for any unknown path, so "/" answers 200 even when the database is
-// unreachable — this actually touches it, and reports the data directory so a
-// misconfigured volume mount shows up immediately instead of silently starting
-// a brand-new database on ephemeral disk.
-app.get('/api/health', (req, res) => {
+// One database connection per request. `app.background` keeps the server alive
+// until what the request left for later is done as well.
+app.background = () => {};
+app.use((req, res, next) => {
+  const answered = new Promise((resolve) => { res.once('finish', resolve); res.once('close', resolve); });
+  const { finish } = withSession(next);
+  app.background(answered.then(finish));
+});
+
+app.get('/api/health', async (req, res) => {
   try {
-    const { n } = db.prepare('SELECT COUNT(*) AS n FROM users').get();
-    res.json({ ok: true, users: n, data_dir: DATA_DIR, uptime: Math.round(process.uptime()) });
+    const { n } = await db.get('SELECT COUNT(*) AS n FROM users');
+    res.json({ ok: true, users: n });
   } catch (err) {
-    res.status(503).json({ ok: false, error: err.message });
+    console.error('health check failed:', err);
+    res.status(503).json({ ok: false, error: 'The database is not answering' });
   }
 });
 
-app.get('/api/events', (req, res) => {
-  const userId = verifyToken(tokenFromReq(req));
-  if (!userId) return res.status(401).end();
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
-  });
-  res.write('event: hello\ndata: {}\n\n');
-  events.addClient(userId, res);
-});
+app.use(
+  require('./routes/attire'), require('./routes/auth'), require('./routes/availability'), require('./routes/bootstrap'),
+  require('./routes/catalog'), require('./routes/chat'), require('./routes/checklists'), require('./routes/forms'),
+  require('./routes/hours'), require('./routes/kiosk'), require('./routes/knowledge'), require('./routes/notifications'),
+  require('./routes/payroll'), require('./routes/posts'), require('./routes/settings'), require('./routes/shifts'),
+  require('./routes/team'), require('./routes/texts'), require('./routes/time'), require('./routes/tips'), require('./routes/venues')
+);
 
-for (const file of fs.readdirSync(path.join(__dirname, 'routes'))) {
-  if (file.endsWith('.js')) app.use(require(`./routes/${file}`));
-}
-
-app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
-
-app.get(/.*/, (req, res) => {
-  res.set('Cache-Control', 'no-cache');
-  res.sendFile(path.join(DIST, 'index.html'));
-});
+app.use((req, res) => res.status(404).json({ error: 'Not found' }));
 
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
-  const status = err.status || err.statusCode || 500;
+  // Postgres says what was wrong with a value: class 22 and 23 are bad input,
+  // 23505 means someone (or a double tap) got there first.
+  const status = err.code === '23505' ? 409 : /^2[23]\w{3}$/.test(err.code || '') ? 400 : err.status || err.statusCode || 500;
   if (status >= 500) console.error(err);
-  res.status(status).json({ error: status === 413 ? 'That file is too large' : status < 500 ? 'That request could not be read' : 'Something went wrong' });
+  res.status(status).json({
+    error: status === 413 ? 'That file is too large'
+      : status === 409 ? 'That was already done — refresh and check'
+      : status < 500 ? 'That request could not be read' : 'Something went wrong',
+  });
 });
 
 module.exports = app;
