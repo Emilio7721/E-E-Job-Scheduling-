@@ -61,7 +61,7 @@ async function startDatabase(dir) {
   });
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
   return {
-    url: `postgres://postgres@127.0.0.1:${server.address().port}/postgres?sslmode=disable`,
+    url: `postgres://postgres:postgres@127.0.0.1:${server.address().port}/postgres?sslmode=disable`,
     stop: async () => { server.close(); await pglite.close(); },
   };
 }

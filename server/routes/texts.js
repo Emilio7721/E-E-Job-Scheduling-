@@ -13,11 +13,11 @@ router.get('/api/texts/config', requireAuth, requireAdmin, async (req, res) => {
     reachable: (await db.get(`SELECT COUNT(*) AS n FROM users WHERE phone IS NOT NULL AND phone != ''`)).n,
     headcount: (await db.get('SELECT COUNT(*) AS n FROM users')).n,
   });
+});
 
 router.get('/api/texts', requireAuth, requireAdmin, async (req, res) => {
   const rows = await db.all(`${TEXTS_QUERY} ORDER BY COALESCE(t.sent_at, t.scheduled_at, t.created_at) DESC, t.id DESC LIMIT 200`);
   res.json({ messages: rows.map(shapeText) });
-});
 });
 
 router.get('/api/texts/:id', requireAuth, requireAdmin, async (req, res) => {

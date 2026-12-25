@@ -48,7 +48,7 @@ router.get('/api/time/entries', requireAuth, async (req, res) => {
   else if (user_id) { sql += ' AND t.user_id = ?'; params.push(Number(user_id)); }
   if (from) { sql += ' AND t.clock_in >= ?'; params.push(from); }
   if (to) { sql += ' AND t.clock_in < ?'; params.push(to); }
-  sql += ' ORDER BY t.clock_in DESC LIMIT 500';
+  sql += ' ORDER BY t.clock_in DESC, t.id DESC LIMIT 500';
   const entries = await db.all(sql, ...params);
   const days = [...summariseDays(entries).values()].map(({ entries: _drop, ...rest }) => rest);
   res.json({ entries, days, breaks: CA_RULE });
@@ -127,7 +127,7 @@ router.get('/api/time/timesheet.csv', requireAuth, requireAdmin, async (req, res
     });
   }
 
-  const entries = await db.all(TIME_ENTRY_QUERY + ' WHERE t.approved = 1 AND t.clock_out IS NOT NULL AND t.clock_in >= ? AND t.clock_in < ? ORDER BY t.clock_in DESC', from, to);
+  const entries = await db.all(TIME_ENTRY_QUERY + ' WHERE t.approved = 1 AND t.clock_out IS NOT NULL AND t.clock_in >= ? AND t.clock_in < ? ORDER BY t.clock_in DESC, t.id DESC', from, to);
   const days = summariseDays(entries);
   const people = await db.all('SELECT id, name FROM users');
 

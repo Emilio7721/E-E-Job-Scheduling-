@@ -29,16 +29,15 @@ A Connecteam-style workforce app for E&E: **job scheduling**, **venues**, **team
 
 ```bash
 npm install
-npm start          # http://localhost:3000
+npm run dev        # http://localhost:3000
 ```
 
-Hosting it for the team? **[docs/DEPLOY.md](docs/DEPLOY.md)** covers Railway,
-including the volume you need so a redeploy doesn't wipe the database, the
-signed documents and everyone's session.
+Hosting it for the team? **[docs/DEPLOY.md](docs/DEPLOY.md)** covers Cloudflare and
+Supabase, and moving an existing team over.
 
-No database server or configuration needed — it uses SQLite (built into Node 22+) and stores everything in `data/`. VAPID keys for push notifications are generated automatically on first boot.
+No accounts or configuration needed to try it: this runs Cloudflare's own runtime on your computer, with a small Postgres database in `data/`.
 
-**Requires Node.js 22.12 or newer.** `npm start` builds the client first; `npm test` runs the tests.
+**Requires Node.js 22.12 or newer.** `npm test` runs the tests.
 
 1. Open the app and **sign up first (name + phone) — the first account becomes the admin** and receives its PIN.
 2. Add your venues (Venues tab → ＋).
@@ -48,7 +47,7 @@ No database server or configuration needed — it uses SQLite (built into Node 2
 
 ## Getting notifications on phones
 
-Push notifications require the app to be served over **HTTPS** (any host or reverse proxy works — Caddy, nginx + Let's Encrypt, Railway, Render, Fly.io, etc.). Then:
+Push notifications require the app to be served over **HTTPS** (Cloudflare does this for you). Then:
 
 - **Android (Chrome):** open the app → Settings tab → **Enable** push notifications. Optionally use the browser menu → *Install app*.
 - **iPhone (iOS 16.4+):** open the app in Safari → Share → **Add to Home Screen** → open the app **from the home screen icon** → Settings tab → **Enable**. (Apple only allows web push for installed home-screen apps.)
@@ -57,51 +56,40 @@ Use the **Test** button in Settings to confirm the device receives notifications
 
 For the App Store and Google Play versions, see **[docs/MOBILE.md](docs/MOBILE.md)**.
 
-## Configuration (optional)
+## Configuration
 
-| Env var | Default | Purpose |
-|---|---|---|
-| `PORT` | `3000` | HTTP port |
-| `DATA_DIR` | `./data` | Where the database, secrets and uploads live — point this at a mounted volume when hosting |
-| `APP_TZ` | `America/New_York` | Time zone for everything: which day a punch counts toward, overtime, reminders. **Set this to where you work** |
-| `VAPID_CONTACT` | `mailto:admin@example.com` | Contact for push service |
-| `TWILIO_ACCOUNT_SID` | — | Carrier account for real text messages |
-| `TWILIO_AUTH_TOKEN` | — | Carrier auth token (kept in the server's environment, never in the database) |
-| `TWILIO_FROM_NUMBER` | — | Number texts are sent from; can be overridden in Settings → Text messaging |
-| `PAYROLL_KEY` | a key file in `DATA_DIR` | Encrypts bank account numbers |
-| `PUBLIC_URL` | the address in use | Address printed in tip QR codes |
-| `TRUST_PROXY` | `1` | How many proxies sit in front of the app (0 if none) |
-| `FCM_SERVICE_ACCOUNT` | — | Notifications in the Android store app |
-| `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID` | — | Notifications in the iPhone store app |
+Every setting is listed in **[docs/DEPLOY.md](docs/DEPLOY.md#settings)**. For `npm run dev`, put them in a `.dev.vars` file.
 
 ## Sending real text messages
 
 Text blasts work out of the box **as app notifications**. To send them as actual
 SMS, set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM_NUMBER` (any
 Twilio-compatible API works — point `TWILIO_API_BASE` at another provider if
-needed), then restart. The Text Messages screen says which mode is active, and
+needed). The Text Messages screen says which mode is active, and
 what each send cost. The per-segment price used for the estimate lives in
 **Settings → Text messaging**.
 
 ## Tech
 
-- **Backend:** Node.js + Express, SQLite (`node:sqlite`), Server-Sent Events for realtime, `web-push` (VAPID) for phone notifications, `pdf-lib` for embedding signatures into uploaded PDFs.
+- **Backend:** Express on Cloudflare Workers, Supabase Postgres (through Hyperdrive) and file storage, WebSockets through a Durable Object for realtime, `web-push` (VAPID) for phone notifications, `pdf-lib` for embedding signatures into uploaded PDFs.
 - **Frontend:** vanilla JS modules bundled by esbuild; each screen loads when first opened. PWA (service worker + manifest, offline shell caching).
 - **Store apps:** a Capacitor shell in `mobile/`.
-- **Auth:** PIN-based sign-in with per-IP rate limiting, HMAC-signed session cookies. Admin/member roles; members can only punch at an admin-armed kiosk.
+- **Auth:** PIN-based sign-in with rate limiting, HMAC-signed session cookies. Admin/member roles; members can only punch at an admin-armed kiosk.
 
 ## Project layout
 
 ```
-server.js          # starts the server and the once-a-minute jobs
+worker/            # Cloudflare entry point, live updates
+supabase/          # the database's tables
 server/app.js      # Express setup; loads every file in routes/
+server/sweep.js    # the once-a-minute jobs
 server/routes/     # the API, one file per area
 server/lib/        # database, sessions, push, time and overtime, payroll, PDFs
 client/core/       # router, app shell, shared pieces
 client/views/      # one file per screen
-scripts/build.js   # client/ -> dist/ (bundled, compressed, git-ignored)
+scripts/           # build, local copy, import from the old server
 public/            # manifest, icons, logo, PDF viewer
 mobile/            # iPhone and Android projects
 test/              # npm test
-data/              # created at runtime: SQLite db, secrets, uploaded and signed documents (git-ignored)
+data/              # created by npm run dev (git-ignored)
 ```

@@ -5,3 +5,4 @@ dist/
 .DS_Store
 .wrangler/
 .dev.vars
+cloudflare-secrets.json
