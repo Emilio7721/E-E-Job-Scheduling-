@@ -1198,3 +1198,29 @@ button.status-banner { cursor: pointer; }
   .attire-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
   .chat-screen { grid-column: 2; grid-row: 1; padding-top: 64px; }
 }
+
+/* ---------- pay, payroll and tips ---------- */
+.money { font-weight: 700; font-variant-numeric: tabular-nums; }
+.rate-input { width: 104px; flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+.pay-totals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+.pay-totals div { display: flex; flex-direction: column; gap: 2px; }
+.pay-totals b { font-size: 17px; font-variant-numeric: tabular-nums; }
+input[type="checkbox"] { width: 20px; height: 20px; flex: none; margin: 0; padding: 0; accent-color: var(--brand); }
+.pay-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.pay-account { flex-wrap: wrap; }
+.pay-account .grow { flex-basis: 270px; }
+.pay-line { margin-bottom: 8px; }
+.pay-breakdown { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
+.pay-breakdown div { display: flex; justify-content: space-between; padding: 3px 0; font-variant-numeric: tabular-nums; }
+.pay-breakdown div:last-child { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 8px; font-size: 17px; }
+.tip-log-form { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; }
+.tip-log-form .btn { width: auto; }
+.tip-card { text-align: center; }
+.tip-card img { max-width: 170px; }
+.tip-qr { width: min(260px, 70vw); margin: 14px auto; padding: 10px; background: #fff; border-radius: 14px; }
+.tip-qr svg { display: block; width: 100%; height: auto; }
+@media print {
+  body:has(.tip-card) #app, body:has(.tip-card) .modal .actions, .toast { display: none; }
+  body:has(.tip-card) .modal-backdrop, body:has(.tip-card) .modal { position: static; background: #fff; color: #000; box-shadow: none; max-width: none; }
+  .tip-qr { width: 9cm; }
+}

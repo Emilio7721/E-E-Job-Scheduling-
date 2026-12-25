@@ -1,4 +1,5 @@
 const { DatabaseSync } = require('node:sqlite');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -8,16 +9,49 @@ const path = require('node:path');
 // mounted volume — see docs/DEPLOY.md — or a redeploy takes the lot with it.
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
-  : path.join(__dirname, '..', 'data');
+  : path.join(__dirname, '..', '..', 'data');
 const UPLOAD_DIR = path.join(DATA_DIR, 'documents');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const db = new DatabaseSync(path.join(DATA_DIR, 'app.db'));
 
+// Compiling SQL costs more than running most of these queries, so every
+// statement is compiled once and reused. Query text is always a constant or one
+// of a few fixed combinations (lists go through json_each, never a variable run
+// of "?"), which keeps this map small.
+const compile = db.prepare.bind(db);
+const statements = new Map();
+db.prepare = (sql) => {
+  let stmt = statements.get(sql);
+  if (!stmt) statements.set(sql, stmt = compile(sql));
+  return stmt;
+};
+
+// Runs `fn` as one all-or-nothing write. Besides safety it is much faster: a
+// batch commits to disk once instead of once per row.
+let txDepth = 0;
+function tx(fn) {
+  if (txDepth) return fn(); // already inside one — join it
+  db.exec('BEGIN IMMEDIATE');
+  txDepth++;
+  try {
+    const out = fn();
+    db.exec('COMMIT');
+    return out;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  } finally { txDepth--; }
+}
+
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
+  PRAGMA synchronous = NORMAL;   -- safe with WAL, and far fewer disk flushes
+  PRAGMA busy_timeout = 5000;
+  PRAGMA cache_size = -16000;    -- 16 MB of pages kept in memory
+  PRAGMA temp_store = MEMORY;
 
   CREATE TABLE IF NOT EXISTS users (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -382,10 +416,127 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_sigfields_form ON signature_fields(form_id);
 `);
 
+
+// Indexes behind the screens people open most. Without them the schedule, the
+// clock and the payroll period each scanned a whole table.
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_shifts_ends ON shifts(ends_at);
+  CREATE INDEX IF NOT EXISTS idx_assignees_user ON shift_assignees(user_id, shift_id);
+  CREATE INDEX IF NOT EXISTS idx_members_user ON channel_members(user_id);
+  CREATE INDEX IF NOT EXISTS idx_time_clock_in ON time_entries(clock_in);
+  CREATE INDEX IF NOT EXISTS idx_time_open ON time_entries(user_id) WHERE clock_out IS NULL;
+  CREATE INDEX IF NOT EXISTS idx_form_subs ON form_submissions(form_id, user_id);
+  CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subs(user_id);
+  CREATE INDEX IF NOT EXISTS idx_unavail_series ON unavailability(series_id);
+  CREATE INDEX IF NOT EXISTS idx_hour_requests_user ON hour_requests(user_id);
+`);
+
+// Phones running the App Store / Play Store build. Web push subscriptions live
+// in push_subs; these are the platform tokens Apple and Google hand out.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS device_tokens (
+    token      TEXT PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    platform   TEXT NOT NULL,             -- 'ios' | 'android'
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_device_tokens_user ON device_tokens(user_id);
+`);
+
+// Guest tips. The money goes guest -> team member inside Venmo and never
+// touches the company or this app; tip_log is what the person says they got.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS tip_profiles (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    venmo      TEXT NOT NULL,
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS tip_links (
+    token    TEXT PRIMARY KEY,
+    user_id  INTEGER UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+    shift_id INTEGER UNIQUE REFERENCES shifts(id) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS tip_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    date       TEXT NOT NULL,             -- YYYY-MM-DD
+    cents      INTEGER NOT NULL,
+    note       TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_tip_log ON tip_log(user_id, date);
+`);
+
+// Payroll. Money is integer cents throughout. A stub is a snapshot: it carries
+// its own copy of the name, rate and hours and outlives the account it was for,
+// because pay records have to be kept for years after someone leaves.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS pay_profiles (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    rate_cents INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS bank_accounts (
+    user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    holder      TEXT NOT NULL,
+    kind        TEXT NOT NULL,            -- 'checking' | 'savings'
+    routing_enc TEXT NOT NULL,            -- AES-256-GCM, see lib/vault.js
+    account_enc TEXT NOT NULL,
+    last4       TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'pending', -- pending until an admin confirms it
+    verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE TABLE IF NOT EXISTS pay_runs (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    period_start TEXT NOT NULL,           -- YYYY-MM-DD, a Monday
+    period_end   TEXT NOT NULL,           -- YYYY-MM-DD, inclusive
+    pay_date     TEXT NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'draft', -- draft | final | void
+    employer     TEXT NOT NULL DEFAULT '{}',    -- name and address as printed
+    created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    finalized_at TEXT
+  );
+  CREATE TABLE IF NOT EXISTS pay_stubs (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id         INTEGER NOT NULL REFERENCES pay_runs(id) ON DELETE CASCADE,
+    user_id        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    name           TEXT NOT NULL,
+    employee_ref   TEXT NOT NULL,
+    rate_cents     INTEGER NOT NULL,
+    regular_ms     INTEGER NOT NULL,
+    ot15_ms        INTEGER NOT NULL,
+    ot20_ms        INTEGER NOT NULL,
+    lines          TEXT NOT NULL DEFAULT '[]', -- extra earnings and deductions
+    federal_cents  INTEGER,                    -- NULL = nobody has entered it yet
+    state_cents    INTEGER,
+    ss_cents       INTEGER NOT NULL DEFAULT 0,
+    medicare_cents INTEGER NOT NULL DEFAULT 0,
+    sdi_cents      INTEGER NOT NULL DEFAULT 0,
+    gross_cents    INTEGER NOT NULL DEFAULT 0,
+    taxable_cents  INTEGER NOT NULL DEFAULT 0,
+    net_cents      INTEGER NOT NULL DEFAULT 0,
+    ytd            TEXT NOT NULL DEFAULT '{}',
+    deposit_last4  TEXT,                       -- set when it went into a bank file
+    UNIQUE (run_id, user_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_pay_stubs_user ON pay_stubs(user_id);
+  CREATE TABLE IF NOT EXISTS ach_exports (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id      INTEGER NOT NULL REFERENCES pay_runs(id) ON DELETE CASCADE,
+    user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    entries     INTEGER NOT NULL,
+    total_cents INTEGER NOT NULL,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+`);
+
 // Every user gets a unique 5-digit clock-in PIN.
 function newPin() {
   for (;;) {
-    const pin = String(Math.floor(10000 + Math.random() * 90000));
+    const pin = String(crypto.randomInt(10000, 100000));
     if (!db.prepare('SELECT 1 FROM users WHERE pin = ?').get(pin)) return pin;
   }
 }
@@ -399,4 +550,4 @@ if (!general) {
   db.prepare(`INSERT INTO channels (name, kind) VALUES ('General', 'group')`).run();
 }
 
-module.exports = { db, DATA_DIR, UPLOAD_DIR, newPin };
+module.exports = { db, tx, DATA_DIR, UPLOAD_DIR, newPin };
