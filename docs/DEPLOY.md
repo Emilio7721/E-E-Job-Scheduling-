@@ -22,6 +22,9 @@ than about 50 devices goes over the free call limit too.
 You need a Cloudflare account, a Supabase account, Node 22.12 or newer, and
 `npm install` run in this folder.
 
+`node scripts/setup.js` does all of this for a brand-new app, and can be run
+again if it stops partway. By hand:
+
 1. **Supabase:** make a project in the region nearest the team. In the SQL
    editor, run `supabase/migrations/20261225000000_init.sql` once.
 
