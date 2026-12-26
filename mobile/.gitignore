@@ -1,0 +1,20 @@
+node_modules/
+www/
+# Baked from app.config.json by `npm run sync`
+android/app/src/main/assets/
+ios/App/App/public/
+ios/App/App/capacitor.config.json
+ios/App/App/config.xml
+# Build output, signing keys and Firebase settings never go in the repository
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/capacitor-cordova-android-plugins/build/
+ios/App/build/
+ios/App/Pods/
+ios/DerivedData/
+*.jks
+*.keystore
+*.p8
+google-services.json

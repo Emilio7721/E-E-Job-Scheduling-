@@ -1,28 +1,38 @@
 {
   "name": "ee-job-scheduling",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "E&E workforce app: job scheduling, venues, team chat, push notifications",
   "main": "server.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "build": "node scripts/build.js",
+    "prestart": "npm run build",
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "npm run build && node --watch server.js",
+    "test": "node --test --test-reporter=spec test/*.test.js"
   },
   "repository": {
     "type": "git",
-    "url": "http://local_proxy@127.0.0.1:41729/git/Emilio7721/E-E-Job-Scheduling-"
+    "url": "https://github.com/Emilio7721/E-E-Job-Scheduling-"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/push-notifications": "^9.0.3",
+    "@capacitor/share": "^9.0.3",
+    "compression": "1.8",
+    "esbuild": "^0.28.2",
     "express": "^5.2.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.10.38",
+    "qrcode": "1.5",
     "web-push": "^3.6.7"
   },
   "engines": {
     "node": ">=22.12.0"
-  }
+  },
+  "private": true
 }

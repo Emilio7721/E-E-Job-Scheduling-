@@ -1,6 +1,7 @@
 # Deploying on Railway
 
-The app is a plain Node server with no build step, so Railway runs it as-is.
+The app is a plain Node server. `npm start` bundles the client and starts it, so
+there is nothing to configure for the build.
 The one thing you **must** get right is storage: everything the app remembers
 lives on disk, and a Railway container's disk is wiped on every redeploy.
 
@@ -13,6 +14,7 @@ lives on disk, and a Railway container's disk is wiped on every redeploy.
 | `app.db` | The team, schedule, punches, timesheets, chat — everything |
 | `secret.key` | Every session cookie is invalidated: the whole team is signed out |
 | `vapid.json` | Every push subscription dies; each phone must re-enable notifications |
+| `payroll.key` | Saved bank accounts can't be read; people re-enter them (not used once `PAYROLL_KEY` is set) |
 | `documents/` | Uploaded PDFs and the signed copies people have already signed |
 
 Without a volume, all of that is recreated empty on your next deploy. **Attach
@@ -49,7 +51,10 @@ twice.
 | Variable | Required | Value |
 |---|---|---|
 | `DATA_DIR` | **yes** | `/data` — must match the volume's mount path |
-| `APP_TZ` | recommended | e.g. `America/Los_Angeles`; used in notification text |
+| `APP_TZ` | **yes** | e.g. `America/Los_Angeles`; decides which day a punch counts toward, and so overtime and pay |
+| `PAYROLL_KEY` | before using direct deposit | A long random value; see [PAYROLL.md](PAYROLL.md) |
+| `PUBLIC_URL` | no | Address used in tip QR codes |
+| `FCM_SERVICE_ACCOUNT`, `APNS_*` | only for store apps | See [MOBILE.md](MOBILE.md) |
 | `VAPID_CONTACT` | recommended | `mailto:you@yourdomain.com`, for the push services |
 | `TWILIO_ACCOUNT_SID` | only for real texts | From your Twilio account |
 | `TWILIO_AUTH_TOKEN` | only for real texts | From your Twilio account |
@@ -91,3 +96,9 @@ sqlite3 /data/app.db ".backup '/data/backup-$(date +%F).db'"
 
 Do it before anything risky. The timesheet CSV is *not* a backup — it only
 carries approved hours for one pay period.
+
+## Upgrading from version 1
+
+Back up first (above), then deploy. The database upgrades itself in place and
+people stay signed in. New tables are added and none are changed, so going back to the
+earlier version still works.

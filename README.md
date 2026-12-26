@@ -19,6 +19,9 @@ A Connecteam-style workforce app for E&E: **job scheduling**, **venues**, **team
 - **🔑 PIN sign-in** — no passwords: new team members sign up with their **name and phone number** and get a unique **5-digit PIN** used to sign in and clock in. The **first account created becomes the admin**.
 - **🔢 Kiosk mode** — an admin PIN locks any device into a full-screen punch clock (it stays locked across restarts until an admin PIN is entered again). Members clock in/out **only at the kiosk**, in person; admins can also punch from their own phone.
 - **👥 Team** — everyone who signs up appears in the team list; admins manage roles, hourly rates, and PINs.
+- **💵 Payroll & paystubs** — turns an approved pay period into paystub PDFs, with Social Security, Medicare, California SDI and year-to-date totals. People see their own in **My Pay**. See **[docs/PAYROLL.md](docs/PAYROLL.md)** for what it does *not* do.
+- **🏦 Direct deposit** — people add their bank account (encrypted, confirmed by an admin); each payroll makes the ACH file your bank uploads.
+- **🙌 Guest tips** — a QR code per person or per job lets guests tip on Venmo, straight to the worker. Off until an admin turns it on.
 - **💾 Forms that keep your place** — every answer in a checklist, and the name, tick and signature on a document, are saved to the device the moment they're made. Close the app mid-checklist, take a call, come back tomorrow: it reopens exactly where it was left, with a **Start over** button if you'd rather begin again. Drafts clear themselves once the form is sent.
 - **📱 Installable app** — add it to your home screen and it runs full-screen with its own icon, like a native app. On desktop it becomes a full workspace: a grouped sidebar (Communication, Operations, Setup), a search box that jumps to any screen, teammate or venue, and each screen laid out as a titled panel. Editors that carry a **mobile preview** show the phone beside the form, so an admin sees the member's screen while writing it.
 
@@ -35,7 +38,7 @@ signed documents and everyone's session.
 
 No database server or configuration needed — it uses SQLite (built into Node 22+) and stores everything in `data/`. VAPID keys for push notifications are generated automatically on first boot.
 
-**Requires Node.js 22 or newer.**
+**Requires Node.js 22.12 or newer.** `npm start` builds the client first; `npm test` runs the tests.
 
 1. Open the app and **sign up first (name + phone) — the first account becomes the admin** and receives its PIN.
 2. Add your venues (Venues tab → ＋).
@@ -52,17 +55,24 @@ Push notifications require the app to be served over **HTTPS** (any host or reve
 
 Use the **Test** button in Settings to confirm the device receives notifications.
 
+For the App Store and Google Play versions, see **[docs/MOBILE.md](docs/MOBILE.md)**.
+
 ## Configuration (optional)
 
 | Env var | Default | Purpose |
 |---|---|---|
 | `PORT` | `3000` | HTTP port |
 | `DATA_DIR` | `./data` | Where the database, secrets and uploads live — point this at a mounted volume when hosting |
-| `APP_TZ` | `America/New_York` | Time zone used in notification text |
+| `APP_TZ` | `America/New_York` | Time zone for everything: which day a punch counts toward, overtime, reminders. **Set this to where you work** |
 | `VAPID_CONTACT` | `mailto:admin@example.com` | Contact for push service |
 | `TWILIO_ACCOUNT_SID` | — | Carrier account for real text messages |
 | `TWILIO_AUTH_TOKEN` | — | Carrier auth token (kept in the server's environment, never in the database) |
 | `TWILIO_FROM_NUMBER` | — | Number texts are sent from; can be overridden in Settings → Text messaging |
+| `PAYROLL_KEY` | a key file in `DATA_DIR` | Encrypts bank account numbers |
+| `PUBLIC_URL` | the address in use | Address printed in tip QR codes |
+| `TRUST_PROXY` | `1` | How many proxies sit in front of the app (0 if none) |
+| `FCM_SERVICE_ACCOUNT` | — | Notifications in the Android store app |
+| `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID` | — | Notifications in the iPhone store app |
 
 ## Sending real text messages
 
@@ -76,17 +86,22 @@ what each send cost. The per-segment price used for the estimate lives in
 ## Tech
 
 - **Backend:** Node.js + Express, SQLite (`node:sqlite`), Server-Sent Events for realtime, `web-push` (VAPID) for phone notifications, `pdf-lib` for embedding signatures into uploaded PDFs.
-- **Frontend:** dependency-free vanilla JS single-page app, mobile-first, PWA (service worker + manifest, offline shell caching).
+- **Frontend:** vanilla JS modules bundled by esbuild; each screen loads when first opened. PWA (service worker + manifest, offline shell caching).
+- **Store apps:** a Capacitor shell in `mobile/`.
 - **Auth:** PIN-based sign-in with per-IP rate limiting, HMAC-signed session cookies. Admin/member roles; members can only punch at an admin-armed kiosk.
 
 ## Project layout
 
 ```
-server.js          # Express app + all API routes
-src/db.js          # SQLite schema & connection
-src/auth.js        # sessions, password hashing, auth middleware
-src/push.js        # web-push / VAPID key management
-src/events.js      # SSE realtime hub
-public/            # the PWA (index.html, app.js, styles.css, sw.js, manifest, icons)
-data/              # created at runtime: SQLite db, secrets, VAPID keys, uploaded and signed documents (git-ignored)
+server.js          # starts the server and the once-a-minute jobs
+server/app.js      # Express setup; loads every file in routes/
+server/routes/     # the API, one file per area
+server/lib/        # database, sessions, push, time and overtime, payroll, PDFs
+client/core/       # router, app shell, shared pieces
+client/views/      # one file per screen
+scripts/build.js   # client/ -> dist/ (bundled, compressed, git-ignored)
+public/            # manifest, icons, logo, PDF viewer
+mobile/            # iPhone and Android projects
+test/              # npm test
+data/              # created at runtime: SQLite db, secrets, uploaded and signed documents (git-ignored)
 ```
