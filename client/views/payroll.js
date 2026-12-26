@@ -22,7 +22,7 @@ function adminOnly() {
 
 export async function renderPayroll() {
   if (!adminOnly()) return;
-  const { people, runs, key_in_env: keyInEnv, time_zone: tz, time_zone_set: tzSet } = await api('/api/payroll');
+  const { people, runs, time_zone: tz, time_zone_set: tzSet } = await api('/api/payroll');
   const waiting = people.filter((p) => p.bank_status === 'pending');
   const s = state.settings;
   const bankReady = s.ach_bank_name && s.ach_bank_routing && s.ach_origin_id && s.ach_company_id;
@@ -57,7 +57,6 @@ export async function renderPayroll() {
       <span class="grow"><div style="font-weight:700">Company bank for direct deposit</div>
         <div class="sub">${bankReady ? `${esc(s.ach_bank_name)} — ready to make deposit files` : 'Not set up — ask your bank for ACH origination'}</div></span><span class="sub">›</span>
     </button>
-    ${keyInEnv ? '' : '<p class="hint">⚠️ Bank numbers are encrypted, but the key sits in the same folder as the database. Set <b>PAYROLL_KEY</b> on the server so a copied backup can\'t be read.</p>'}
 
     <div class="section-title">Hourly rates${noRate ? ` · ${noRate} not set` : ''}</div>
     ${people.map((p) => `

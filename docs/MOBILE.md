@@ -56,7 +56,8 @@ In Xcode choose your team under *Signing & Capabilities*, run it on a phone, the
 **Product → Archive** to send it to TestFlight.
 
 **Notifications:** in the Apple developer site, *Keys → +* with *Apple Push
-Notifications service*. Set on the server: **`APNS_KEY`** (contents of the `.p8` file),
+Notifications service*. **Not yet proven on Cloudflare:** test it on
+a real iPhone before relying on it. Set on the server: **`APNS_KEY`** (contents of the `.p8` file),
 **`APNS_KEY_ID`**, **`APNS_TEAM_ID`** and **`APNS_BUNDLE_ID`** (the app ID). An app run straight
 from Xcode also needs `APNS_HOST=https://api.sandbox.push.apple.com`; remove it for
 TestFlight and the App Store.

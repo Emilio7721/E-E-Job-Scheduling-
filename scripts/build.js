@@ -1,6 +1,6 @@
 /* Turns client/ into dist/: one small starting script, a separate file for each
-   screen, names based on content so phones can cache them forever, and each
-   file compressed ahead of time. Takes a fraction of a second. */
+   screen, names based on content so phones can cache them forever. Cloudflare
+   serves the folder and compresses it. Takes a fraction of a second. */
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -45,18 +45,14 @@ function build() {
   fs.writeFileSync(path.join(DIST, 'sw.js'), fs.readFileSync(path.join(ROOT, 'client/sw.js'), 'utf8')
     .replace("'__VERSION__'", JSON.stringify(version)).replace("['__ASSETS__']", JSON.stringify(files)));
 
-  for (const name of fs.readdirSync(ASSETS)) {
-    const file = path.join(ASSETS, name);
-    const data = fs.readFileSync(file);
-    fs.writeFileSync(`${file}.gz`, zlib.gzipSync(data, { level: 9 }));
-    fs.writeFileSync(`${file}.br`, zlib.brotliCompressSync(data));
-  }
+  fs.cpSync(path.join(ROOT, 'public'), DIST, { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'client/_headers'), path.join(DIST, '_headers'));
   return { first: [url(mainFile), url(cssFile), ...first], files };
 }
 
 module.exports = { build };
 if (require.main === module) {
   const { first, files } = build();
-  const size = (list) => (list.reduce((n, f) => n + fs.statSync(path.join(DIST, `${f}.br`)).size, 0) / 1024).toFixed(1);
+  const size = (list) => (list.reduce((n, f) => n + zlib.brotliCompressSync(fs.readFileSync(path.join(DIST, f))).length, 0) / 1024).toFixed(1);
   console.log(`Built ${files.length} files — first load ${size(first)} KB, everything ${size(files)} KB (compressed)`);
 }

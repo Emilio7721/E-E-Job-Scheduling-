@@ -6,38 +6,79 @@ import { api } from './util.js';
 
 /* ------------------------------- realtime -------------------------------- */
 
-export function connectEvents() {
-  if (state.es) state.es.close();
-  const es = new EventSource('/api/events');
-  state.es = es;
-  es.addEventListener('message', (e) => {
-    const { channel_id, message } = JSON.parse(e.data);
+const handlers = {
+  message({ channel_id, message }) {
     if (state.chatChannel?.id === channel_id && route().view === 'chat') {
       state.chatMessages.push(message);
       import('../views/chat.js').then((m) => m.renderChatMessages());
       api(`/api/channels/${channel_id}/messages`).catch(() => {}); // mark read
     }
     refreshChannels();
-  });
-  es.addEventListener('shifts', () => { if (route().view === 'schedule') loadShifts().then(render); });
-  es.addEventListener('venues', () => refreshVenues());
-  es.addEventListener('channels', () => refreshChannels());
-  for (const [event, views] of Object.entries({
-    time: ['clock', 'timesheets'], forms: ['forms'], posts: ['updates'],
-    hours: ['hours'], roles: ['roles'], positions: ['positions', 'team'], users: ['team'], settings: ['timesheets'],
-    checklists: ['checklists', 'checklist-subs'], knowledge: ['knowledge'],
-    attire: ['attire', 'schedule'], availability: ['availability', 'schedule'],
-    texts: ['texts'], payroll: ['pay', 'payroll'],
-  })) {
-    es.addEventListener(event, () => { if (views.includes(route().view)) render(); });
-  }
-  es.addEventListener('notification', (e) => {
-    const n = JSON.parse(e.data);
+  },
+  shifts() { if (route().view === 'schedule') loadShifts().then(render); },
+  venues: () => refreshVenues(),
+  channels: () => refreshChannels(),
+  notification(n) {
     state.notifications.unshift({ ...n, read: 0, created_at: new Date().toISOString() });
     toast(n.title);
     updateBadges();
-  });
-  es.onerror = () => { es.close(); if (state.es === es) setTimeout(() => { if (state.me && state.es === es) connectEvents(); }, 4000); };
+  },
+};
+// Everything else simply redraws the screens that show it.
+const screens = {
+  time: ['clock', 'timesheets'], forms: ['forms'], posts: ['updates'],
+  hours: ['hours'], roles: ['roles'], positions: ['positions', 'team'], users: ['team'], settings: ['timesheets'],
+  checklists: ['checklists', 'checklist-subs'], knowledge: ['knowledge'],
+  attire: ['attire', 'schedule'], availability: ['availability', 'schedule'],
+  texts: ['texts'], payroll: ['pay', 'payroll'],
+};
+
+// One connection, kept open for as long as someone is signed in.
+export function connectEvents() {
+  state.live?.stop();
+  let stopped = false;
+  let socket;
+  let tries = 0;
+  let heard = 0;
+  let retry;
+  function open() {
+    clearTimeout(retry);
+    heard = Date.now();
+    const ws = socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/api/live`);
+    ws.onopen = () => { if (tries) refreshChannels(); tries = 0; heard = Date.now(); };
+    ws.onmessage = ({ data }) => {
+      heard = Date.now();
+      if (data === 'pong') return;
+      const { event, data: detail } = JSON.parse(data);
+      if (handlers[event]) handlers[event](detail);
+      else if (screens[event]?.includes(route().view)) render();
+    };
+    ws.onclose = () => {
+      if (stopped || ws !== socket) return;
+      // A little longer each time, and never everyone at the same moment.
+      retry = setTimeout(open, Math.min(60000, 2000 * 2 ** tries++) * (0.5 + Math.random()));
+    };
+  }
+  function check() {
+    if (Date.now() - heard > 60000 && socket.readyState <= 1) { tries ||= 1; socket.close(); open(); } // the line went dead without saying so
+    else if (socket.readyState === 1) socket.send('ping');
+  }
+  const timer = setInterval(check, 25000);
+  const wake = () => { // back from the lock screen: don't sit out the wait
+    if (document.visibilityState !== 'visible') return;
+    if (socket.readyState > 1) { tries ||= 1; open(); } else check();
+  };
+  document.addEventListener('visibilitychange', wake);
+  state.live = {
+    stop() {
+      stopped = true;
+      clearInterval(timer); clearTimeout(retry);
+      document.removeEventListener('visibilitychange', wake);
+      socket.close();
+      state.live = null;
+    },
+  };
+  open();
 }
 
 export async function refreshChannels() {

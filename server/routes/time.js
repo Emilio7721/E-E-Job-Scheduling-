@@ -6,44 +6,41 @@ const {
 } = require('../lib/time');
 const events = require('../lib/events');
 
-router.get('/api/time/status', requireAuth, (req, res) => {
-  const entry = db.prepare(TIME_ENTRY_QUERY + ' WHERE t.user_id = ? AND t.clock_out IS NULL').get(req.user.id);
+router.get('/api/time/status', requireAuth, async (req, res) => {
+  const entry = await db.get(TIME_ENTRY_QUERY + ' WHERE t.user_id = ? AND t.clock_out IS NULL', req.user.id);
   res.json({ entry: entry || null });
 });
 
-router.post('/api/time/clock-in', requireAuth, (req, res) => {
+router.post('/api/time/clock-in', requireAuth, async (req, res) => {
   if (req.user.role !== 'admin') return res.status(403).json({ error: 'Please clock in at the kiosk' });
-  if (!confirmPin(req, res)) return;
-  const open = db.prepare('SELECT id FROM time_entries WHERE user_id = ? AND clock_out IS NULL').get(req.user.id);
+  if (!await confirmPin(req, res)) return;
+  const open = await db.get('SELECT id FROM time_entries WHERE user_id = ? AND clock_out IS NULL', req.user.id);
   if (open) return res.status(400).json({ error: 'You are already clocked in' });
   const { lat = null, lng = null, shift_id = null, venue_id = null, role_id = null, note = '' } = req.body || {};
-  const info = db.prepare(
-    'INSERT INTO time_entries (user_id, shift_id, venue_id, role_id, clock_in, in_lat, in_lng, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-  ).run(req.user.id, shift_id || null, venue_id || null, role_id || null, new Date().toISOString(), lat, lng, String(note).slice(0, 500));
+  const newId = await db.insert('INSERT INTO time_entries (user_id, shift_id, venue_id, role_id, clock_in, in_lat, in_lng, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', req.user.id, shift_id || null, venue_id || null, role_id || null, new Date().toISOString(), lat, lng, String(note).slice(0, 500));
   events.broadcast('time', {});
-  res.json({ entry: db.prepare(TIME_ENTRY_QUERY + ' WHERE t.id = ?').get(Number(info.lastInsertRowid)) });
+  res.json({ entry: await db.get(TIME_ENTRY_QUERY + ' WHERE t.id = ?', newId) });
 });
 
-router.post('/api/time/clock-out', requireAuth, (req, res) => {
+router.post('/api/time/clock-out', requireAuth, async (req, res) => {
   if (req.user.role !== 'admin') return res.status(403).json({ error: 'Please clock out at the kiosk' });
-  if (!confirmPin(req, res)) return;
-  const open = db.prepare('SELECT * FROM time_entries WHERE user_id = ? AND clock_out IS NULL').get(req.user.id);
+  if (!await confirmPin(req, res)) return;
+  const open = await db.get('SELECT * FROM time_entries WHERE user_id = ? AND clock_out IS NULL', req.user.id);
   if (!open) return res.status(400).json({ error: 'You are not clocked in' });
   const { lat = null, lng = null, venue_id, role_id, mileage, note } = req.body || {};
-  db.prepare(`UPDATE time_entries SET clock_out = ?, out_lat = ?, out_lng = ?,
+  await db.run(`UPDATE time_entries SET clock_out = ?, out_lat = ?, out_lng = ?,
       venue_id = COALESCE(?, venue_id), role_id = COALESCE(?, role_id),
       mileage = COALESCE(?, mileage),
       note = CASE WHEN ? != '' THEN ? ELSE note END
-    WHERE id = ?`)
-    .run(new Date().toISOString(), lat, lng, venue_id || null, role_id || null,
+    WHERE id = ?`, new Date().toISOString(), lat, lng, venue_id || null, role_id || null,
       mileage != null ? Math.max(0, Number(mileage) || 0) : null,
       String(note || '').slice(0, 500), String(note || '').slice(0, 500), open.id);
   events.broadcast('time', {});
-  res.json({ entry: db.prepare(TIME_ENTRY_QUERY + ' WHERE t.id = ?').get(open.id) });
+  res.json({ entry: await db.get(TIME_ENTRY_QUERY + ' WHERE t.id = ?', open.id) });
 });
 
 // Members see their own entries; admins see everyone's (optionally one user).
-router.get('/api/time/entries', requireAuth, (req, res) => {
+router.get('/api/time/entries', requireAuth, async (req, res) => {
   const { from, to, user_id } = req.query;
   let sql = TIME_ENTRY_QUERY + ' WHERE 1=1';
   const params = [];
@@ -51,14 +48,14 @@ router.get('/api/time/entries', requireAuth, (req, res) => {
   else if (user_id) { sql += ' AND t.user_id = ?'; params.push(Number(user_id)); }
   if (from) { sql += ' AND t.clock_in >= ?'; params.push(from); }
   if (to) { sql += ' AND t.clock_in < ?'; params.push(to); }
-  sql += ' ORDER BY t.clock_in DESC LIMIT 500';
-  const entries = db.prepare(sql).all(...params);
+  sql += ' ORDER BY t.clock_in DESC, t.id DESC LIMIT 500';
+  const entries = await db.all(sql, ...params);
   const days = [...summariseDays(entries).values()].map(({ entries: _drop, ...rest }) => rest);
   res.json({ entries, days, breaks: CA_RULE });
 });
 
-router.patch('/api/time/entries/:id', requireAuth, requireAdmin, (req, res) => {
-  const entry = db.prepare('SELECT * FROM time_entries WHERE id = ?').get(Number(req.params.id));
+router.patch('/api/time/entries/:id', requireAuth, requireAdmin, async (req, res) => {
+  const entry = await db.get('SELECT * FROM time_entries WHERE id = ?', Number(req.params.id));
   if (!entry) return res.status(404).json({ error: 'Entry not found' });
   const {
     clock_in = entry.clock_in, clock_out = entry.clock_out, approved = entry.approved,
@@ -71,28 +68,27 @@ router.patch('/api/time/entries/:id', requireAuth, requireAdmin, (req, res) => {
   if (approved && !clock_out) {
     return res.status(400).json({ error: 'Add a clock-out time before approving' });
   }
-  db.prepare(`UPDATE time_entries SET clock_in = ?, clock_out = ?, approved = ?,
-      venue_id = ?, role_id = ?, mileage = ?, note = ? WHERE id = ?`)
-    .run(clock_in, clock_out, approved ? 1 : 0, venue_id || null, role_id || null,
+  await db.run(`UPDATE time_entries SET clock_in = ?, clock_out = ?, approved = ?,
+      venue_id = ?, role_id = ?, mileage = ?, note = ? WHERE id = ?`, clock_in, clock_out, approved ? 1 : 0, venue_id || null, role_id || null,
       Math.max(0, Number(mileage) || 0), String(note || '').slice(0, 500), entry.id);
   events.broadcast('time', {});
   res.json({ ok: true });
 });
 
 // Approve (or un-approve) every finished punch a person has in a period.
-router.post('/api/time/approve', requireAuth, requireAdmin, (req, res) => {
+router.post('/api/time/approve', requireAuth, requireAdmin, async (req, res) => {
   const { user_id, from, to, approved = true } = req.body || {};
   if (!user_id || !from || !to) return res.status(400).json({ error: 'user_id, from and to are required' });
-  const info = db.prepare(`
+  const info = await db.run(`
     UPDATE time_entries SET approved = ?
     WHERE user_id = ? AND clock_in >= ? AND clock_in < ? AND clock_out IS NOT NULL
-  `).run(approved ? 1 : 0, Number(user_id), from, to);
+  `, approved ? 1 : 0, Number(user_id), from, to);
   events.broadcast('time', {});
   res.json({ ok: true, changed: info.changes });
 });
 
-router.delete('/api/time/entries/:id', requireAuth, requireAdmin, (req, res) => {
-  db.prepare('DELETE FROM time_entries WHERE id = ?').run(Number(req.params.id));
+router.delete('/api/time/entries/:id', requireAuth, requireAdmin, async (req, res) => {
+  await db.run('DELETE FROM time_entries WHERE id = ?', Number(req.params.id));
   events.broadcast('time', {});
   res.json({ ok: true });
 });
@@ -111,35 +107,29 @@ const TIMESHEET_COLUMNS = [
   'Total Overtime x2.0', 'Total overtime', 'Total pay', 'Total unpaid time off hours',
 ];
 
-router.get('/api/time/timesheet.csv', requireAuth, requireAdmin, (req, res) => {
+router.get('/api/time/timesheet.csv', requireAuth, requireAdmin, async (req, res) => {
   const { from, to } = req.query;
   if (!from || !to) return res.status(400).json({ error: 'A pay period is required' });
 
   // The timesheet is a payroll record, so it is only ever produced once every
   // punch in the period has been reviewed — an unapproved or still-running
   // punch blocks the whole file rather than quietly dropping out of it.
-  const open = db.prepare(
-    'SELECT COUNT(*) AS n FROM time_entries WHERE clock_out IS NULL AND clock_in >= ? AND clock_in < ?'
-  ).get(from, to).n;
+  const open = (await db.get('SELECT COUNT(*) AS n FROM time_entries WHERE clock_out IS NULL AND clock_in >= ? AND clock_in < ?', from, to)).n;
   if (open) {
     return res.status(400).json({
       error: `${open} punch${open === 1 ? ' is' : 'es are'} still running in this pay period. Close ${open === 1 ? 'it' : 'them'} before downloading.`,
     });
   }
-  const pending = db.prepare(
-    'SELECT COUNT(*) AS n FROM time_entries WHERE approved = 0 AND clock_out IS NOT NULL AND clock_in >= ? AND clock_in < ?'
-  ).get(from, to).n;
+  const pending = (await db.get('SELECT COUNT(*) AS n FROM time_entries WHERE approved = 0 AND clock_out IS NOT NULL AND clock_in >= ? AND clock_in < ?', from, to)).n;
   if (pending) {
     return res.status(400).json({
       error: `${pending} punch${pending === 1 ? '' : 'es'} in this pay period ${pending === 1 ? 'has' : 'have'} not been approved yet. Approve everything first.`,
     });
   }
 
-  const entries = db.prepare(
-    TIME_ENTRY_QUERY + ' WHERE t.approved = 1 AND t.clock_out IS NOT NULL AND t.clock_in >= ? AND t.clock_in < ? ORDER BY t.clock_in DESC'
-  ).all(from, to);
+  const entries = await db.all(TIME_ENTRY_QUERY + ' WHERE t.approved = 1 AND t.clock_out IS NOT NULL AND t.clock_in >= ? AND t.clock_in < ? ORDER BY t.clock_in DESC, t.id DESC', from, to);
   const days = summariseDays(entries);
-  const people = db.prepare('SELECT id, name FROM users').all();
+  const people = await db.all('SELECT id, name FROM users');
 
   // "07/15/2026 Wed" and "05:30 PM", matching how the cells display in Excel.
   const dayCell = (iso) => {

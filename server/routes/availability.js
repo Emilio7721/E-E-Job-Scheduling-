@@ -1,11 +1,11 @@
 const crypto = require('node:crypto');
 const router = require('express').Router();
-const { db, tx } = require('../lib/db');
+const { db } = require('../lib/db');
 const { requireAuth } = require('../lib/auth');
 const { addDays } = require('../lib/time');
 const events = require('../lib/events');
 
-router.get('/api/availability', requireAuth, (req, res) => {
+router.get('/api/availability', requireAuth, async (req, res) => {
   const { from, to, user_id } = req.query;
   let sql = `
     SELECT u.*, usr.name AS user_name, usr.color AS user_color
@@ -17,10 +17,10 @@ router.get('/api/availability', requireAuth, (req, res) => {
   if (from) { sql += ' AND u.date >= ?'; params.push(from); }
   if (to) { sql += ' AND u.date <= ?'; params.push(to); }
   sql += ' ORDER BY u.date, u.start_min LIMIT 500';
-  res.json({ unavailability: db.prepare(sql).all(...params) });
+  res.json({ unavailability: await db.all(sql, ...params) });
 });
 
-router.post('/api/availability', requireAuth, (req, res) => {
+router.post('/api/availability', requireAuth, async (req, res) => {
   const {
     date, all_day = false, start_min = 540, end_min = 1020,
     note = '', repeat_weeks = 0,
@@ -32,30 +32,23 @@ router.post('/api/availability', requireAuth, (req, res) => {
 
   const weeks = Math.max(1, Math.min(52, Number(repeat_weeks) || 1));
   const seriesId = weeks > 1 ? crypto.randomUUID() : null;
-  const insert = db.prepare(
-    'INSERT INTO unavailability (user_id, date, all_day, start_min, end_min, note, series_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  );
-
-  const created = [];
-  tx(() => {
-    for (let i = 0; i < weeks; i++) {
-      const info = insert.run(req.user.id, addDays(date, i * 7), all_day ? 1 : 0, from, to, String(note).slice(0, 300), seriesId);
-      created.push(Number(info.lastInsertRowid));
-    }
-  });
+  const rows = Array.from({ length: weeks }, (_, i) => [
+    req.user.id, addDays(date, i * 7), all_day ? 1 : 0, from, to, String(note).slice(0, 300), seriesId,
+  ]);
+  await db.insertMany('unavailability', ['user_id', 'date', 'all_day', 'start_min', 'end_min', 'note', 'series_id'], rows);
 
   events.broadcast('availability', {});
-  res.json({ ok: true, created: created.length });
+  res.json({ ok: true, created: rows.length });
 });
 
-router.delete('/api/availability/:id', requireAuth, (req, res) => {
-  const row = db.prepare('SELECT * FROM unavailability WHERE id = ?').get(Number(req.params.id));
+router.delete('/api/availability/:id', requireAuth, async (req, res) => {
+  const row = await db.get('SELECT * FROM unavailability WHERE id = ?', Number(req.params.id));
   if (!row) return res.status(404).json({ error: 'Not found' });
   if (row.user_id !== req.user.id && req.user.role !== 'admin') return res.status(403).json({ error: 'Not allowed' });
   if (req.query.series === '1' && row.series_id) {
-    db.prepare('DELETE FROM unavailability WHERE series_id = ? AND date >= ?').run(row.series_id, row.date);
+    await db.run('DELETE FROM unavailability WHERE series_id = ? AND date >= ?', row.series_id, row.date);
   } else {
-    db.prepare('DELETE FROM unavailability WHERE id = ?').run(row.id);
+    await db.run('DELETE FROM unavailability WHERE id = ?', row.id);
   }
   events.broadcast('availability', {});
   res.json({ ok: true });

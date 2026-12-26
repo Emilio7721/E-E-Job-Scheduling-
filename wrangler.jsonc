@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ee-job-scheduling",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "build": { "command": "node scripts/build.js" },
+  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": ["/api/*", "/t/*"] },
+
+  // Every minute: job reminders and scheduled texts.
+  "triggers": { "crons": ["* * * * *"] },
+
+  // Live updates to open screens.
+  "durable_objects": { "bindings": [{ "name": "LIVE", "class_name": "Live" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Live"] }],
+
+  // The road to the Supabase database. Made once with `wrangler hyperdrive
+  // create … --caching-disabled` (docs/DEPLOY.md); the id is not a secret.
+  "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "00000000000000000000000000000000" }],
+
+  // Settings like APP_TZ are kept in the Cloudflare dashboard, not here.
+  "keep_vars": true,
+  "observability": { "enabled": true }
+}

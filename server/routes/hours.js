@@ -1,5 +1,5 @@
 const router = require('express').Router();
-const { db } = require('../lib/db');
+const { db, tx } = require('../lib/db');
 const { requireAuth, requireAdmin } = require('../lib/auth');
 const { notify, adminIds } = require('../lib/notify');
 const { fmtShiftTime } = require('../lib/time');
@@ -16,25 +16,23 @@ const HOUR_REQ_QUERY = `
   LEFT JOIN roles r ON r.id = h.role_id
 `;
 
-router.get('/api/hour-requests', requireAuth, (req, res) => {
+router.get('/api/hour-requests', requireAuth, async (req, res) => {
   const requests = req.user.role === 'admin'
-    ? db.prepare(HOUR_REQ_QUERY + ' ORDER BY h.id DESC LIMIT 200').all()
-    : db.prepare(HOUR_REQ_QUERY + ' WHERE h.user_id = ? ORDER BY h.id DESC LIMIT 200').all(req.user.id);
+    ? await db.all(HOUR_REQ_QUERY + ' ORDER BY h.id DESC LIMIT 200')
+    : await db.all(HOUR_REQ_QUERY + ' WHERE h.user_id = ? ORDER BY h.id DESC LIMIT 200', req.user.id);
   res.json({ requests });
 });
 
-router.post('/api/hour-requests', requireAuth, (req, res) => {
+router.post('/api/hour-requests', requireAuth, async (req, res) => {
   const { venue_id = null, role_id = null, starts_at, ends_at, note = '' } = req.body || {};
   if (!starts_at || !ends_at || new Date(ends_at) <= new Date(starts_at)) {
     return res.status(400).json({ error: 'Valid start and end times are required' });
   }
-  const info = db.prepare(
-    'INSERT INTO hour_requests (user_id, venue_id, role_id, starts_at, ends_at, note) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(req.user.id, venue_id || null, role_id || null, starts_at, ends_at, String(note).slice(0, 500));
+  const newId = await db.insert('INSERT INTO hour_requests (user_id, venue_id, role_id, starts_at, ends_at, note) VALUES (?, ?, ?, ?, ?, ?)', req.user.id, venue_id || null, role_id || null, starts_at, ends_at, String(note).slice(0, 500));
   events.broadcast('hours', {});
-  const request = db.prepare(HOUR_REQ_QUERY + ' WHERE h.id = ?').get(Number(info.lastInsertRowid));
+  const request = await db.get(HOUR_REQ_QUERY + ' WHERE h.id = ?', newId);
   const hours = ((new Date(ends_at) - new Date(starts_at)) / 3600000).toFixed(1);
-  notify(adminIds(req.user.id), {
+  await notify(await adminIds(req.user.id), {
     title: `Hours request from ${req.user.name}`,
     body: `${hours}h · ${fmtShiftTime(starts_at)}${request.venue_name ? ' @ ' + request.venue_name : ''}${request.role_name ? ' · ' + request.role_name : ''}`,
     url: '/#/hours',
@@ -43,23 +41,26 @@ router.post('/api/hour-requests', requireAuth, (req, res) => {
   res.json({ request });
 });
 
-router.post('/api/hour-requests/:id/decide', requireAuth, requireAdmin, (req, res) => {
+router.post('/api/hour-requests/:id/decide', requireAuth, requireAdmin, async (req, res) => {
   const { status } = req.body || {};
   if (!['approved', 'denied'].includes(status)) return res.status(400).json({ error: 'Invalid decision' });
-  const request = db.prepare(HOUR_REQ_QUERY + ' WHERE h.id = ?').get(Number(req.params.id));
+  const request = await db.get(HOUR_REQ_QUERY + ' WHERE h.id = ?', Number(req.params.id));
   if (!request) return res.status(404).json({ error: 'Request not found' });
   if (request.status !== 'pending') return res.status(400).json({ error: 'Request already decided' });
-  db.prepare('UPDATE hour_requests SET status = ?, decided_by = ? WHERE id = ?').run(status, req.user.id, request.id);
 
-  // Approval writes the hours straight into the timesheet, pre-approved.
-  if (status === 'approved') {
+  // Approval writes the hours straight into the timesheet, pre-approved. Only
+  // the first of two admins answering at once gets to do it.
+  const decided = await tx(async () => {
+    const { changes } = await db.run(`UPDATE hour_requests SET status = ?, decided_by = ? WHERE id = ? AND status = 'pending'`, status, req.user.id, request.id);
+    if (!changes || status !== 'approved') return changes;
     const label = [request.role_name, request.venue_name].filter(Boolean).join(' @ ');
-    db.prepare('INSERT INTO time_entries (user_id, clock_in, clock_out, note, approved) VALUES (?, ?, ?, ?, 1)')
-      .run(request.user_id, request.starts_at, request.ends_at, label || 'requested hours');
-    events.broadcast('time', {});
-  }
+    await db.run('INSERT INTO time_entries (user_id, clock_in, clock_out, note, approved) VALUES (?, ?, ?, ?, 1)', request.user_id, request.starts_at, request.ends_at, label || 'requested hours');
+    return changes;
+  });
+  if (!decided) return res.status(400).json({ error: 'Request already decided' });
+  if (status === 'approved') events.broadcast('time', {});
   events.broadcast('hours', {});
-  notify([request.user_id].filter((id) => id !== req.user.id), {
+  await notify([request.user_id].filter((id) => id !== req.user.id), {
     title: `Hours ${status}`,
     body: `${fmtShiftTime(request.starts_at)}${request.venue_name ? ' @ ' + request.venue_name : ''}`,
     url: '/#/hours',
@@ -68,12 +69,12 @@ router.post('/api/hour-requests/:id/decide', requireAuth, requireAdmin, (req, re
   res.json({ ok: true });
 });
 
-router.delete('/api/hour-requests/:id', requireAuth, (req, res) => {
-  const request = db.prepare('SELECT * FROM hour_requests WHERE id = ?').get(Number(req.params.id));
+router.delete('/api/hour-requests/:id', requireAuth, async (req, res) => {
+  const request = await db.get('SELECT * FROM hour_requests WHERE id = ?', Number(req.params.id));
   if (!request) return res.status(404).json({ error: 'Request not found' });
   if (request.user_id !== req.user.id && req.user.role !== 'admin') return res.status(403).json({ error: 'Not allowed' });
   if (request.status !== 'pending') return res.status(400).json({ error: 'Only pending requests can be withdrawn' });
-  db.prepare('DELETE FROM hour_requests WHERE id = ?').run(request.id);
+  await db.run('DELETE FROM hour_requests WHERE id = ?', request.id);
   events.broadcast('hours', {});
   res.json({ ok: true });
 });

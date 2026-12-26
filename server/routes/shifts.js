@@ -10,19 +10,20 @@ const events = require('../lib/events');
 /* --------------------------------- shifts --------------------------------- */
 
 // Attaches the crew to every job in one query, rather than one query per job.
-function withAssignees(shifts) {
+async function withAssignees(shifts) {
   const byShift = new Map(shifts.map((s) => [s.id, []]));
-  const rows = db.prepare(`
+  const rows = await db.all(`
     SELECT a.shift_id, u.id, u.name, u.color, a.status
     FROM shift_assignees a JOIN users u ON u.id = a.user_id
-    WHERE a.shift_id IN (SELECT value FROM json_each(?)) ORDER BY u.name
-  `).all(JSON.stringify([...byShift.keys()]));
+    WHERE a.shift_id = ANY(?::bigint[]) ORDER BY u.name
+  `, [...byShift.keys()]);
   for (const { shift_id, ...person } of rows) byShift.get(shift_id).push(person);
   return shifts.map((s) => ({ ...s, assignees: byShift.get(s.id) }));
 }
-const shiftWithAssignees = (shift) => withAssignees([shift])[0];
+const addAssignees = (shiftId, ids) => db.insertMany('shift_assignees', ['shift_id', 'user_id'], ids.map((id) => [shiftId, id]), 'ON CONFLICT DO NOTHING');
+const shiftWithAssignees = async (shift) => (await withAssignees([shift]))[0];
 
-router.get('/api/shifts', requireAuth, (req, res) => {
+router.get('/api/shifts', requireAuth, async (req, res) => {
   const { from, to, mine } = req.query;
   let sql = SHIFT_QUERY + ' WHERE 1=1';
   const params = [];
@@ -33,46 +34,44 @@ router.get('/api/shifts', requireAuth, (req, res) => {
     params.push(req.user.id);
   }
   sql += ' ORDER BY s.starts_at';
-  const shifts = withAssignees(db.prepare(sql).all(...params));
+  const shifts = await withAssignees(await db.all(sql, ...params));
   res.json({ shifts });
 });
 
-router.get('/api/shifts/:id/changes', requireAuth, (req, res) => {
-  const changes = db.prepare(`
+router.get('/api/shifts/:id/changes', requireAuth, async (req, res) => {
+  const changes = await db.all(`
     SELECT c.summary, c.created_at, u.name AS user_name
     FROM shift_changes c LEFT JOIN users u ON u.id = c.user_id
     WHERE c.shift_id = ? ORDER BY c.id DESC LIMIT 50
-  `).all(Number(req.params.id));
+  `, Number(req.params.id));
   res.json({ changes });
 });
 
 // Lets the schedule form warn before anyone tries to save a clashing job.
-router.post('/api/shifts/check-conflicts', requireAuth, requireAdmin, (req, res) => {
+router.post('/api/shifts/check-conflicts', requireAuth, requireAdmin, async (req, res) => {
   const { assignee_ids = [], starts_at, ends_at, shift_id = null } = req.body || {};
   if (!starts_at || !ends_at) return res.json({ conflicts: [] });
-  res.json({ conflicts: conflictsFor(assignee_ids, starts_at, ends_at, shift_id) });
+  res.json({ conflicts: await conflictsFor(assignee_ids, starts_at, ends_at, shift_id) });
 });
 
-router.post('/api/shifts', requireAuth, requireAdmin, (req, res) => {
+router.post('/api/shifts', requireAuth, requireAdmin, async (req, res) => {
   const { title, venue_id = null, role_id = null, attire_id = null, starts_at, ends_at, notes = '', assignee_ids = [] } = req.body || {};
   if (!title?.trim()) return res.status(400).json({ error: 'Job title is required' });
   if (!starts_at || !ends_at || new Date(ends_at) <= new Date(starts_at)) {
     return res.status(400).json({ error: 'Valid start and end times are required' });
   }
-  const clashes = conflictsFor(assignee_ids, starts_at, ends_at);
+  const clashes = await conflictsFor(assignee_ids, starts_at, ends_at);
   if (clashes.length) return res.status(409).json({ error: 'Scheduling conflict', conflicts: clashes });
 
-  const shiftId = tx(() => {
-    const info = db.prepare('INSERT INTO shifts (title, venue_id, role_id, attire_id, starts_at, ends_at, notes, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(title.trim(), venue_id, role_id, attire_id, starts_at, ends_at, notes.trim(), req.user.id);
-    const addAssignee = db.prepare('INSERT OR IGNORE INTO shift_assignees (shift_id, user_id) VALUES (?, ?)');
-    for (const uid of assignee_ids) addAssignee.run(Number(info.lastInsertRowid), uid);
-    return Number(info.lastInsertRowid);
+  const shiftId = await tx(async () => {
+    const newId = await db.insert('INSERT INTO shifts (title, venue_id, role_id, attire_id, starts_at, ends_at, notes, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', title.trim(), venue_id, role_id, attire_id, starts_at, ends_at, notes.trim(), req.user.id);
+    await addAssignees(newId, assignee_ids);
+    return newId;
   });
 
-  const shift = shiftWithAssignees(db.prepare(SHIFT_QUERY + ' WHERE s.id = ?').get(shiftId));
+  const shift = await shiftWithAssignees(await db.get(SHIFT_QUERY + ' WHERE s.id = ?', shiftId));
   events.broadcast('shifts', {});
-  notify(assignee_ids.filter((id) => id !== req.user.id), {
+  await notify(assignee_ids.filter((id) => id !== req.user.id), {
     title: `New job: ${shift.title}`,
     body: `${fmtShiftTime(shift.starts_at)}${shift.venue_name ? ' @ ' + shift.venue_name : ''}`,
     url: '/#/schedule',
@@ -81,8 +80,8 @@ router.post('/api/shifts', requireAuth, requireAdmin, (req, res) => {
   res.json({ shift });
 });
 
-router.patch('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
-  const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(Number(req.params.id));
+router.patch('/api/shifts/:id', requireAuth, requireAdmin, async (req, res) => {
+  const shift = await db.get('SELECT * FROM shifts WHERE id = ?', Number(req.params.id));
   if (!shift) return res.status(404).json({ error: 'Job not found' });
   const {
     title = shift.title, venue_id = shift.venue_id, role_id = shift.role_id,
@@ -93,36 +92,33 @@ router.patch('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
   if (new Date(ends_at) <= new Date(starts_at)) return res.status(400).json({ error: 'End time must be after start time' });
 
   // Only re-check people who are newly added, or everyone if the time moved.
-  const beforeRows = db.prepare('SELECT user_id, status FROM shift_assignees WHERE shift_id = ?').all(shift.id);
+  const beforeRows = await db.all('SELECT user_id, status FROM shift_assignees WHERE shift_id = ?', shift.id);
   const before = beforeRows.map((r) => r.user_id);
   const timeMoved = starts_at !== shift.starts_at || ends_at !== shift.ends_at;
   const nextAssignees = Array.isArray(assignee_ids) ? assignee_ids : before;
   const toCheck = timeMoved ? nextAssignees : nextAssignees.filter((id) => !before.includes(id));
-  const clashes = conflictsFor(toCheck, starts_at, ends_at, shift.id);
+  const clashes = await conflictsFor(toCheck, starts_at, ends_at, shift.id);
   if (clashes.length) return res.status(409).json({ error: 'Scheduling conflict', conflicts: clashes });
 
   let added = [];
   let removed = [];
   let reconfirming = [];
   let updated;
-  tx(() => {
-    db.prepare(`UPDATE shifts SET title = ?, venue_id = ?, role_id = ?, attire_id = ?, starts_at = ?, ends_at = ?, notes = ?,
+  await tx(async () => {
+    await db.run(`UPDATE shifts SET title = ?, venue_id = ?, role_id = ?, attire_id = ?, starts_at = ?, ends_at = ?, notes = ?,
         reminded_at = CASE WHEN starts_at != ? THEN NULL ELSE reminded_at END,
-        updated_at = datetime('now') WHERE id = ?`)
-      .run(title.trim(), venue_id, role_id, attire_id, starts_at, ends_at, notes.trim(), starts_at, shift.id);
+        updated_at = utc_now() WHERE id = ?`, title.trim(), venue_id, role_id, attire_id, starts_at, ends_at, notes.trim(), starts_at, shift.id);
 
     if (Array.isArray(assignee_ids)) {
       added = assignee_ids.filter((id) => !before.includes(id));
       removed = before.filter((id) => !assignee_ids.includes(id));
       // Touch only the rows that actually changed, so everyone who stays on the
       // job keeps the answer they already gave.
-      const dropAssignee = db.prepare('DELETE FROM shift_assignees WHERE shift_id = ? AND user_id = ?');
-      for (const uid of removed) dropAssignee.run(shift.id, uid);
-      const addAssignee = db.prepare('INSERT OR IGNORE INTO shift_assignees (shift_id, user_id) VALUES (?, ?)');
-      for (const uid of added) addAssignee.run(shift.id, uid);
+      await db.run('DELETE FROM shift_assignees WHERE shift_id = ? AND user_id = ANY(?::bigint[])', shift.id, removed);
+      await addAssignees(shift.id, added);
     }
 
-    const after = db.prepare(SHIFT_QUERY + ' WHERE s.id = ?').get(shift.id);
+    const after = await db.get(SHIFT_QUERY + ' WHERE s.id = ?', shift.id);
 
     // Editing the notes, title, job or attire is just extra detail on a job people
     // already said yes to — only moving when or where it happens is a different
@@ -132,11 +128,10 @@ router.patch('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
       ? beforeRows.filter((r) => r.status === 'accepted' && !removed.includes(r.user_id)).map((r) => r.user_id)
       : [];
     if (reconfirming.length) {
-      const reset = db.prepare(`UPDATE shift_assignees SET status = 'pending' WHERE shift_id = ? AND user_id = ?`);
-      for (const uid of reconfirming) reset.run(shift.id, uid);
+      await db.run(`UPDATE shift_assignees SET status = 'pending' WHERE shift_id = ? AND user_id = ANY(?::bigint[])`, shift.id, reconfirming);
     }
 
-    updated = shiftWithAssignees(after);
+    updated = await shiftWithAssignees(after);
 
     // Keep a plain-language history so staff can see what an admin changed.
     const history = [];
@@ -146,7 +141,8 @@ router.patch('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
     if (shift.role_id !== updated.role_id) history.push(`Job changed to ${updated.role_name || 'none'}`);
     if (shift.attire_id !== updated.attire_id) history.push(`Attire changed to ${updated.attire_name || 'none'}`);
     if (shift.notes !== updated.notes) history.push('Notes updated');
-    const nameOf = (id) => db.prepare('SELECT name FROM users WHERE id = ?').get(id)?.name || 'someone';
+    const names = new Map((await db.all('SELECT id, name FROM users WHERE id = ANY(?::bigint[])', [...added, ...removed, ...reconfirming])).map((u) => [u.id, u.name]));
+    const nameOf = (id) => names.get(id) || 'someone';
     for (const id of added) history.push(`${nameOf(id)} added to the job`);
     for (const id of removed) history.push(`${nameOf(id)} removed from the job`);
     if (reconfirming.length) {
@@ -154,8 +150,7 @@ router.patch('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
         ? `${nameOf(reconfirming[0])} was asked to confirm the new time or venue`
         : `${reconfirming.length} people were asked to confirm the new time or venue`);
     }
-    const logChange = db.prepare('INSERT INTO shift_changes (shift_id, user_id, summary) VALUES (?, ?, ?)');
-    for (const line of history) logChange.run(shift.id, req.user.id, line);
+    await db.insertMany('shift_changes', ['shift_id', 'user_id', 'summary'], history.map((line) => [shift.id, req.user.id, line]));
   });
 
   events.broadcast('shifts', {});
@@ -179,7 +174,7 @@ router.patch('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
     updated.venue_name ? `@ ${updated.venue_name}` : '',
     updated.role_name ? `· ${updated.role_name}` : '',
   ].filter(Boolean).join(' ');
-  notify(added.filter((id) => id !== req.user.id), {
+  await notify(added.filter((id) => id !== req.user.id), {
     title: `You've been added: ${updated.title}`,
     body: `${addedBody} — open the job to accept or decline`,
     url: '/#/schedule',
@@ -190,20 +185,20 @@ router.patch('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
     const reask = kept.filter((id) => reconfirming.includes(id) && id !== req.user.id);
     const fyi = kept.filter((id) => !reconfirming.includes(id) && id !== req.user.id);
     const when = `${fmtShiftTime(updated.starts_at)}${updated.venue_name ? ' @ ' + updated.venue_name : ''}`;
-    notify(reask, {
+    await notify(reask, {
       title: `Please confirm again: ${updated.title}`,
       body: `The ${changes.includes('time') ? 'time' : 'venue'} changed — ${when}`,
       url: '/#/schedule',
       category: 'jobs',
     });
-    notify(fyi, {
+    await notify(fyi, {
       title: `Job updated (${changes.join(', ')}): ${updated.title}`,
       body: `${when} — you are still on this job`,
       url: '/#/schedule',
       category: 'jobs',
     });
   }
-  notify(removed.filter((id) => id !== req.user.id), {
+  await notify(removed.filter((id) => id !== req.user.id), {
     title: `You were taken off: ${updated.title}`,
     body: fmtShiftTime(updated.starts_at),
     url: '/#/schedule',
@@ -212,13 +207,13 @@ router.patch('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
   res.json({ shift: updated });
 });
 
-router.delete('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
-  const shift = db.prepare(SHIFT_QUERY + ' WHERE s.id = ?').get(Number(req.params.id));
+router.delete('/api/shifts/:id', requireAuth, requireAdmin, async (req, res) => {
+  const shift = await db.get(SHIFT_QUERY + ' WHERE s.id = ?', Number(req.params.id));
   if (!shift) return res.status(404).json({ error: 'Job not found' });
-  const assignees = db.prepare('SELECT user_id FROM shift_assignees WHERE shift_id = ?').all(shift.id).map((r) => r.user_id);
-  db.prepare('DELETE FROM shifts WHERE id = ?').run(shift.id);
+  const assignees = (await db.all('SELECT user_id FROM shift_assignees WHERE shift_id = ?', shift.id)).map((r) => r.user_id);
+  await db.run('DELETE FROM shifts WHERE id = ?', shift.id);
   events.broadcast('shifts', {});
-  notify(assignees.filter((id) => id !== req.user.id), {
+  await notify(assignees.filter((id) => id !== req.user.id), {
     title: `Job cancelled: ${shift.title}`,
     body: fmtShiftTime(shift.starts_at),
     url: '/#/schedule',
@@ -227,17 +222,17 @@ router.delete('/api/shifts/:id', requireAuth, requireAdmin, (req, res) => {
   res.json({ ok: true });
 });
 
-router.post('/api/shifts/:id/respond', requireAuth, (req, res) => {
+router.post('/api/shifts/:id/respond', requireAuth, async (req, res) => {
   const { status } = req.body || {};
   if (!['accepted', 'declined'].includes(status)) return res.status(400).json({ error: 'Invalid response' });
   const shiftId = Number(req.params.id);
-  const row = db.prepare('SELECT 1 FROM shift_assignees WHERE shift_id = ? AND user_id = ?').get(shiftId, req.user.id);
+  const row = await db.get('SELECT 1 FROM shift_assignees WHERE shift_id = ? AND user_id = ?', shiftId, req.user.id);
   if (!row) return res.status(404).json({ error: 'You are not assigned to this job' });
-  db.prepare('UPDATE shift_assignees SET status = ? WHERE shift_id = ? AND user_id = ?').run(status, shiftId, req.user.id);
+  await db.run('UPDATE shift_assignees SET status = ? WHERE shift_id = ? AND user_id = ?', status, shiftId, req.user.id);
 
-  const shift = db.prepare(SHIFT_QUERY + ' WHERE s.id = ?').get(shiftId);
+  const shift = await db.get(SHIFT_QUERY + ' WHERE s.id = ?', shiftId);
   events.broadcast('shifts', {});
-  notify(adminIds(req.user.id), {
+  await notify(await adminIds(req.user.id), {
     title: `${req.user.name} ${status} a job`,
     body: `${shift.title} — ${fmtShiftTime(shift.starts_at)}`,
     url: '/#/schedule',

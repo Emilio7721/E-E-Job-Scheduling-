@@ -6,7 +6,7 @@ const appUrl = String(process.env.APP_URL || config.appUrl || '').trim().replace
 // location and sign-in cookie all need https.
 const local = /^http:\/\/(localhost|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(appUrl);
 if (!/^https:\/\/[^/\s]+$/.test(appUrl) && !local) {
-  console.error('\nSet "appUrl" in mobile/app.config.json to your live site first, like https://your-app.up.railway.app\n');
+  console.error('\nSet "appUrl" in mobile/app.config.json to your live site first, like https://your-app.workers.dev\n');
   process.exit(1);
 }
 module.exports = { ...config, appUrl, local };

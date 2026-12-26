@@ -87,14 +87,17 @@ const SUBMISSION_QUERY = `
   FROM checklist_submissions s
   LEFT JOIN users u ON u.id = s.user_id
   LEFT JOIN shifts sh ON sh.id = s.shift_id
-  WHERE s.checklist_id = ?
+  WHERE s.checklist_id = ANY(?::bigint[])
     AND s.created_at >= ? AND s.created_at < ?
   ORDER BY s.created_at DESC`;
 
-// Rows for one checklist's local week, newest first.
-function weekSubmissions(checklistId, week) {
-  return db.prepare(SUBMISSION_QUERY).all(checklistId, ...weekWindow(week))
-    .map(shapeSubmission).filter((s) => s.week === week);
+// Raw rows around a week, newest first, grouped by checklist.
+const weekRows = async (lists, week) => Map.groupBy(
+  await db.all(SUBMISSION_QUERY, lists.map((c) => c.id), ...weekWindow(week)), (s) => s.checklist_id
+);
+// One checklist's local week, newest first.
+async function weekSubmissions(checklist, week) {
+  return ((await weekRows([checklist], week)).get(checklist.id) || []).map(shapeSubmission).filter((s) => s.week === week);
 }
 
 const CHECKLIST_QUERY = `
@@ -103,75 +106,71 @@ const CHECKLIST_QUERY = `
   FROM checklists c
   LEFT JOIN venues v ON v.id = c.venue_id
   WHERE c.archived = 0
-  ORDER BY v.name, c.title`;
+  ORDER BY v.name NULLS FIRST, c.title`;
 
-router.get('/api/checklists', requireAuth, (req, res) => {
-  const all = db.prepare(CHECKLIST_QUERY).all().map(shapeChecklist);
+router.get('/api/checklists', requireAuth, async (req, res) => {
+  const all = (await db.all(CHECKLIST_QUERY)).map(shapeChecklist);
   const visible = req.user.role === 'admin'
     ? all
     : all.filter((c) => c.published && canFillChecklist(req.user, c));
   res.json({ checklists: visible });
 });
 
-router.post('/api/checklists', requireAuth, requireAdmin, (req, res) => {
+router.post('/api/checklists', requireAuth, requireAdmin, async (req, res) => {
   const { title, venue_id = null, fields = [], positions = [], published = true } = req.body || {};
   if (!title?.trim()) return res.status(400).json({ error: 'Checklist title is required' });
-  const venue = venue_id ? db.prepare('SELECT id FROM venues WHERE id = ?').get(Number(venue_id)) : null;
+  const venue = venue_id ? await db.get('SELECT id FROM venues WHERE id = ?', Number(venue_id)) : null;
   if (venue_id && !venue) return res.status(400).json({ error: 'Unknown venue' });
-  const info = db.prepare(
-    'INSERT INTO checklists (title, venue_id, fields, positions, published, created_by) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(
-    title.trim(), venue?.id ?? null,
-    JSON.stringify(cleanFields(fields)), JSON.stringify(cleanPositionIds(positions)),
+  const newId = await db.insert('INSERT INTO checklists (title, venue_id, fields, positions, published, created_by) VALUES (?, ?, ?, ?, ?, ?)', title.trim(), venue?.id ?? null,
+    JSON.stringify(cleanFields(fields)), JSON.stringify(await cleanPositionIds(positions)),
     published ? 1 : 0, req.user.id
   );
   events.broadcast('checklists', {});
-  res.json({ checklist: shapeChecklist(db.prepare('SELECT * FROM checklists WHERE id = ?').get(Number(info.lastInsertRowid))) });
+  res.json({ checklist: shapeChecklist(await db.get('SELECT * FROM checklists WHERE id = ?', newId)) });
 });
 
-router.patch('/api/checklists/:id', requireAuth, requireAdmin, (req, res) => {
-  const list = db.prepare('SELECT * FROM checklists WHERE id = ? AND archived = 0').get(Number(req.params.id));
+router.patch('/api/checklists/:id', requireAuth, requireAdmin, async (req, res) => {
+  const list = await db.get('SELECT * FROM checklists WHERE id = ? AND archived = 0', Number(req.params.id));
   if (!list) return res.status(404).json({ error: 'Checklist not found' });
   const { title = list.title, venue_id, fields, positions, published } = req.body || {};
   if (!title?.trim()) return res.status(400).json({ error: 'Checklist title is required' });
   let venueId = list.venue_id;
   if (venue_id !== undefined) {
     venueId = venue_id ? Number(venue_id) : null;
-    if (venueId && !db.prepare('SELECT 1 FROM venues WHERE id = ?').get(venueId)) {
+    if (venueId && !await db.get('SELECT 1 FROM venues WHERE id = ?', venueId)) {
       return res.status(400).json({ error: 'Unknown venue' });
     }
   }
-  db.prepare('UPDATE checklists SET title = ?, venue_id = ?, fields = ?, positions = ?, published = ? WHERE id = ?').run(
-    title.trim(),
+  await db.run('UPDATE checklists SET title = ?, venue_id = ?, fields = ?, positions = ?, published = ? WHERE id = ?', title.trim(),
     venueId,
     fields === undefined ? list.fields : JSON.stringify(cleanFields(fields)),
-    positions === undefined ? list.positions : JSON.stringify(cleanPositionIds(positions)),
+    positions === undefined ? list.positions : JSON.stringify(await cleanPositionIds(positions)),
     published === undefined ? list.published : (published ? 1 : 0),
     list.id
   );
   events.broadcast('checklists', {});
-  res.json({ checklist: shapeChecklist(db.prepare('SELECT * FROM checklists WHERE id = ?').get(list.id)) });
+  res.json({ checklist: shapeChecklist(await db.get('SELECT * FROM checklists WHERE id = ?', list.id)) });
 });
 
-router.delete('/api/checklists/:id', requireAuth, requireAdmin, (req, res) => {
-  db.prepare('UPDATE checklists SET archived = 1 WHERE id = ?').run(Number(req.params.id));
+router.delete('/api/checklists/:id', requireAuth, requireAdmin, async (req, res) => {
+  await db.run('UPDATE checklists SET archived = 1 WHERE id = ?', Number(req.params.id));
   events.broadcast('checklists', {});
   res.json({ ok: true });
 });
 
 // Everything due on one shift: the venue's published checklists, plus whether
 // this person has already turned each one in for that shift.
-router.get('/api/shifts/:id/checklists', requireAuth, (req, res) => {
-  const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(Number(req.params.id));
+router.get('/api/shifts/:id/checklists', requireAuth, async (req, res) => {
+  const shift = await db.get('SELECT * FROM shifts WHERE id = ?', Number(req.params.id));
   if (!shift) return res.status(404).json({ error: 'Job not found' });
-  const lists = db.prepare(CHECKLIST_QUERY).all().map(shapeChecklist)
+  const lists = (await db.all(CHECKLIST_QUERY)).map(shapeChecklist)
     .filter((c) => c.published && c.venue_id && c.venue_id === shift.venue_id)
     .filter((c) => canFillChecklist(req.user, c));
-  const done = db.prepare(`
+  const done = await db.all(`
     SELECT s.checklist_id, s.id, s.created_at, u.name AS user_name
     FROM checklist_submissions s
     LEFT JOIN users u ON u.id = s.user_id
-    WHERE s.shift_id = ?`).all(shift.id);
+    WHERE s.shift_id = ?`, shift.id);
   res.json({
     checklists: lists.map((c) => ({
       ...c,
@@ -182,9 +181,10 @@ router.get('/api/shifts/:id/checklists', requireAuth, (req, res) => {
 
 // Every checklist alongside what came in during one week — the admin's Monday
 // morning view of who filled what.
-router.get('/api/checklists/weekly', requireAuth, requireAdmin, (req, res) => {
+router.get('/api/checklists/weekly', requireAuth, requireAdmin, async (req, res) => {
   const week = askedWeek(req.query.week);
-  const lists = db.prepare(CHECKLIST_QUERY).all().map(shapeChecklist);
+  const lists = (await db.all(CHECKLIST_QUERY)).map(shapeChecklist);
+  const byList = await weekRows(lists, week);
   res.json({
     week,
     week_end: weekEnd(week),
@@ -192,21 +192,19 @@ router.get('/api/checklists/weekly', requireAuth, requireAdmin, (req, res) => {
     checklists: lists.map((c) => ({
       ...c,
       // The list view only counts them, so the answers stay behind.
-      submissions: weekSubmissions(c.id, week).map(({ answers, photos, ...rest }) => rest),
+      submissions: (byList.get(c.id) || []).map(shapeSubmission).filter((s) => s.week === week).map(({ answers, photos, ...rest }) => rest),
     })),
   });
 });
 
-router.get('/api/checklists/:id/submissions', requireAuth, requireAdmin, (req, res) => {
-  const list = db.prepare(
-    'SELECT c.*, v.name AS venue_name FROM checklists c LEFT JOIN venues v ON v.id = c.venue_id WHERE c.id = ?'
-  ).get(Number(req.params.id));
+router.get('/api/checklists/:id/submissions', requireAuth, requireAdmin, async (req, res) => {
+  const list = await db.get('SELECT c.*, v.name AS venue_name FROM checklists c LEFT JOIN venues v ON v.id = c.venue_id WHERE c.id = ?', Number(req.params.id));
   if (!list) return res.status(404).json({ error: 'Checklist not found' });
 
   // Weeks that actually hold something — one cheap column over the whole
   // history — plus the current one, so the pager always has somewhere to land.
   const counts = new Map([[weekStart(todayLocal()), 0]]);
-  for (const row of db.prepare('SELECT created_at FROM checklist_submissions WHERE checklist_id = ?').all(list.id)) {
+  for (const row of await db.all('SELECT created_at FROM checklist_submissions WHERE checklist_id = ?', list.id)) {
     const wk = weekStart(submissionDay(row.created_at));
     counts.set(wk, (counts.get(wk) || 0) + 1);
   }
@@ -221,12 +219,12 @@ router.get('/api/checklists/:id/submissions', requireAuth, requireAdmin, (req, r
     week_end: weekEnd(week),
     days: weekDays(week),
     weeks,
-    submissions: weekSubmissions(list.id, week),
+    submissions: await weekSubmissions(list, week),
   });
 });
 
 router.post('/api/checklists/:id/submit', requireAuth, async (req, res) => {
-  const row = db.prepare('SELECT * FROM checklists WHERE id = ? AND archived = 0').get(Number(req.params.id));
+  const row = await db.get('SELECT * FROM checklists WHERE id = ? AND archived = 0', Number(req.params.id));
   if (!row) return res.status(404).json({ error: 'Checklist not found' });
   const list = shapeChecklist(row);
   if (!list.published) return res.status(400).json({ error: 'This checklist is not published yet' });
@@ -235,7 +233,7 @@ router.post('/api/checklists/:id/submit', requireAuth, async (req, res) => {
   const { shift_id = null, answers = {} } = req.body || {};
   let shiftId = null;
   if (shift_id) {
-    const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(Number(shift_id));
+    const shift = await db.get('SELECT * FROM shifts WHERE id = ?', Number(shift_id));
     if (!shift) return res.status(400).json({ error: 'Unknown job' });
     if (shift.venue_id !== list.venue_id) return res.status(400).json({ error: 'That job is at a different venue' });
     shiftId = shift.id;
@@ -271,36 +269,35 @@ router.post('/api/checklists/:id/submit', requireAuth, async (req, res) => {
     }
   }
 
-  const info = db.prepare(
-    'INSERT INTO checklist_submissions (checklist_id, shift_id, user_id, answers, photos) VALUES (?, ?, ?, ?, ?)'
-  ).run(list.id, shiftId, req.user.id, JSON.stringify(clean), JSON.stringify(photos));
+  const newId = await db.insert('INSERT INTO checklist_submissions (checklist_id, shift_id, user_id, answers, photos) VALUES (?, ?, ?, ?, ?)', list.id, shiftId, req.user.id, JSON.stringify(clean), JSON.stringify(photos));
 
   events.broadcast('checklists', {});
-  res.json({ ok: true, submission_id: Number(info.lastInsertRowid) });
+  res.json({ ok: true, submission_id: newId });
 });
 
-router.get('/api/checklists/submissions/:sid/photo/:fieldId', requireAuth, (req, res) => {
-  const sub = db.prepare('SELECT * FROM checklist_submissions WHERE id = ?').get(Number(req.params.sid));
+router.get('/api/checklists/submissions/:sid/photo/:fieldId', requireAuth, async (req, res) => {
+  const sub = await db.get('SELECT * FROM checklist_submissions WHERE id = ?', Number(req.params.sid));
   if (!sub) return res.status(404).end();
   if (req.user.role !== 'admin' && sub.user_id !== req.user.id) return res.status(403).end();
   const stored = JSON.parse(sub.photos || '{}')[req.params.fieldId];
-  if (!sendStored(res, stored, 'image/jpeg', { 'Cache-Control': 'private, max-age=86400' })) res.status(404).end();
+  if (!await sendStored(res, stored, 'image/jpeg', { 'Cache-Control': 'private, max-age=86400' })) res.status(404).end();
 });
 
 // One checklist's week, or every checklist's week when no id is given.
 router.get('/api/checklists/weekly/pdf', requireAuth, requireAdmin, async (req, res) => {
   const week = askedWeek(req.query.week);
   const only = req.query.checklist ? Number(req.query.checklist) : null;
-  const lists = db.prepare(CHECKLIST_QUERY).all().map(shapeChecklist)
+  const lists = (await db.all(CHECKLIST_QUERY)).map(shapeChecklist)
     .filter((c) => !only || c.id === only);
   if (!lists.length) return res.status(404).json({ error: 'Checklist not found' });
 
+  const byList = await weekRows(lists, week);
   const sections = lists.map((list) => ({
     title: list.title,
     venue: list.venue_name,
     fields: list.fields,
     // The PDF embeds the photos, so it needs the paths shapeSubmission drops.
-    submissions: db.prepare(SUBMISSION_QUERY).all(list.id, ...weekWindow(week))
+    submissions: (byList.get(list.id) || [])
       .map((row) => ({ ...shapeSubmission(row), photoPaths: JSON.parse(row.photos || '{}') }))
       .filter((s) => s.week === week),
   }));

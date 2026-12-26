@@ -25,7 +25,7 @@ function todayLocal() {
   return format(new Date(), 'en-CA', LOCAL_DATE);
 }
 
-// created_at comes from SQLite's datetime('now'): naive UTC, no zone marker.
+// created_at comes from SQLite's utc_now(): naive UTC, no zone marker.
 // Pin the zone on before any date maths or it reads as local time.
 function utcIso(stamp) {
   const s = String(stamp || '').trim();

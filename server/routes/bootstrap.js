@@ -7,22 +7,22 @@ const q = require('../lib/queries');
 
 // Everything the app needs to open, in one request. Someone who isn't signed
 // in gets `{ user: null }` — an ordinary answer, not an error.
-router.get('/api/bootstrap', (req, res) => {
+router.get('/api/bootstrap', async (req, res) => {
   const id = verifyToken(tokenFromReq(req));
-  const user = id && db.prepare('SELECT id, name, email, phone, role, position_id, color, pin FROM users WHERE id = ?').get(id);
+  const user = id && await db.get('SELECT id, name, email, phone, role, position_id, color, pin FROM users WHERE id = ?', id);
   if (!user) return res.json({ user: null });
   res.json({
     user,
     vapidPublicKey: push.publicKey,
     nativePush: push.nativeReady,
-    users: q.listUsers(user),
-    venues: q.listVenues(),
-    roles: q.listRoles(),
-    positions: q.listPositions(),
-    attire: q.listAttire(),
-    settings: settingsFor(user),
-    channels: q.listChannels(user.id),
-    notifications: q.listNotifications(user.id),
+    users: await q.listUsers(user),
+    venues: await q.listVenues(),
+    roles: await q.listRoles(),
+    positions: await q.listPositions(),
+    attire: await q.listAttire(),
+    settings: await settingsFor(user),
+    channels: await q.listChannels(user.id),
+    notifications: await q.listNotifications(user.id),
   });
 });
 

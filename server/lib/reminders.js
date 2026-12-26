@@ -17,28 +17,27 @@ const SHIFT_QUERY = `
 // (moving the start time clears the stamp and re-arms it).
 const REMINDER_LEAD_MS = 60 * 60 * 1000;
 
-function sendShiftReminders() {
+async function sendShiftReminders() {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
   const horizon = new Date(now + REMINDER_LEAD_MS).toISOString();
-  const due = db.prepare(
-    SHIFT_QUERY + ' WHERE s.reminded_at IS NULL AND s.starts_at > ? AND s.starts_at <= ?'
-  ).all(nowIso, horizon);
+  // Stamped first, so two sweeps running at once can't both announce a job.
+  const due = (await db.all(
+    'UPDATE shifts SET reminded_at = ? WHERE reminded_at IS NULL AND starts_at > ? AND starts_at <= ? RETURNING id', nowIso, nowIso, horizon
+  )).map((r) => r.id);
+  if (!due.length) return;
 
-  for (const shift of due) {
-    const assignees = db.prepare(
-      `SELECT user_id FROM shift_assignees WHERE shift_id = ? AND status != 'declined'`
-    ).all(shift.id).map((r) => r.user_id);
-    if (assignees.length) {
-      const mins = Math.max(1, Math.round((new Date(shift.starts_at) - now) / 60000));
-      notify(assignees, {
-        title: `Starts ${mins >= 55 ? 'in 1 hour' : `in ${mins} min`}: ${shift.title}`,
-        body: `${fmtShiftTime(shift.starts_at)}${shift.venue_name ? ' @ ' + shift.venue_name : ''}${shift.role_name ? ' · ' + shift.role_name : ''}`,
-        url: '/#/schedule',
-        category: 'reminders',
-      });
-    }
-    db.prepare('UPDATE shifts SET reminded_at = ? WHERE id = ?').run(nowIso, shift.id);
+  for (const shift of await db.all(`${SHIFT_QUERY} WHERE s.id = ANY(?::bigint[])`, due)) {
+    const assignees = (await db.all(
+      `SELECT user_id FROM shift_assignees WHERE shift_id = ? AND status != 'declined'`, shift.id
+    )).map((r) => r.user_id);
+    const mins = Math.max(1, Math.round((new Date(shift.starts_at) - now) / 60000));
+    await notify(assignees, {
+      title: `Starts ${mins >= 55 ? 'in 1 hour' : `in ${mins} min`}: ${shift.title}`,
+      body: `${fmtShiftTime(shift.starts_at)}${shift.venue_name ? ' @ ' + shift.venue_name : ''}${shift.role_name ? ' · ' + shift.role_name : ''}`,
+      url: '/#/schedule',
+      category: 'reminders',
+    });
   }
 }
 

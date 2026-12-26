@@ -3,3 +3,7 @@ data/
 dist/
 *.log
 .DS_Store
+.wrangler/
+.dev.vars
+cloudflare-secrets.json
+setup-state.json

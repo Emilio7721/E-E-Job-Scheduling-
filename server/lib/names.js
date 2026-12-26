@@ -18,12 +18,12 @@ function nameKey(raw) {
 // their Worker ID automatically.
 // Looks up the payroll roster for a name without assigning anything — the new
 // account confirms it is really them before the Worker ID is attached.
-function payrollMatchFor(userId, name) {
+async function payrollMatchFor(userId, name) {
   const key = nameKey(name);
   if (!key) return null;
-  const row = db.prepare('SELECT display_name, worker_id FROM worker_id_roster WHERE name_key = ?').get(key);
+  const row = await db.get('SELECT display_name, worker_id FROM worker_id_roster WHERE name_key = ?', key);
   if (!row) return null;
-  const taken = db.prepare('SELECT id FROM users WHERE worker_id = ? AND id != ?').get(row.worker_id, userId);
+  const taken = await db.get('SELECT id FROM users WHERE worker_id = ? AND id != ?', row.worker_id, userId);
   if (taken) return null;
   return row;
 }

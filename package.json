@@ -1,13 +1,11 @@
 {
   "name": "ee-job-scheduling",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "E&E workforce app: job scheduling, venues, team chat, push notifications",
-  "main": "server.js",
   "scripts": {
     "build": "node scripts/build.js",
-    "prestart": "npm run build",
-    "start": "node server.js",
-    "dev": "npm run build && node --watch server.js",
+    "dev": "node scripts/dev.js",
+    "deploy": "wrangler deploy",
     "test": "node --test --test-reporter=spec test/*.test.js"
   },
   "repository": {
@@ -23,16 +21,20 @@
     "@capacitor/filesystem": "^9.0.0",
     "@capacitor/push-notifications": "^9.0.3",
     "@capacitor/share": "^9.0.3",
-    "compression": "1.8",
     "esbuild": "^0.28.2",
     "express": "^5.2.1",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^4.10.38",
+    "pg": "^8.23.1",
     "qrcode": "1.5",
-    "web-push": "^3.6.7"
+    "web-push": "^4.0.0"
   },
   "engines": {
     "node": ">=22.12.0"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "wrangler": "^4.177.0"
+  }
 }

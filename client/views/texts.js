@@ -17,6 +17,7 @@ const TEXT_STATUS = {
   delivered: { label: 'Delivered', tone: 'accepted' },
   app: { label: 'Sent in app', tone: 'accepted' },
   queued: { label: 'Queued', tone: 'pending' },
+  sending: { label: 'Sending', tone: 'pending' },
   failed: { label: 'Failed', tone: 'declined' },
   no_number: { label: 'No number', tone: 'pending' },
   canceled: { label: 'Canceled', tone: 'declined' },

@@ -27,8 +27,8 @@ new year's numbers each December.
 
 1. Set **`APP_TZ`** to `America/Los_Angeles` on the server. It decides which day a
    shift belongs to, and so what is overtime.
-2. Set **`PAYROLL_KEY`** on the server to a long random value and keep a copy somewhere
-   safe. Bank numbers are encrypted with it; lose it and people re-enter them.
+2. Set **`PAYROLL_AES_KEY`** on the server to 64 random hex characters and keep a copy
+   somewhere safe. Bank numbers are encrypted with it; lose it and people re-enter them.
 
    ```bash
    openssl rand -hex 32
@@ -82,6 +82,6 @@ whole crew who accepted it; it stops working three days after the job.
 - Venmo personal accounts have rules about payments for work. Check Venmo's
   current terms, or have people use a Venmo business profile.
 
-Set **`PUBLIC_URL`** (like `https://your-app.up.railway.app`) if codes should always use one
+Set **`PUBLIC_URL`** (like `https://jobs.yourcompany.com`) if codes should always use one
 address. Pooled or split tips would need a company Venmo or PayPal business
 account collecting the money, and then paying it out through payroll.

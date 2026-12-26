@@ -27,14 +27,14 @@ const SETTINGS = {
   ach_company_id: { value: '', ok: (v) => /^[0-9A-Za-z]{9,10}$/.test(v), error: 'The ACH company ID is 9 or 10 characters' },
 };
 
-function getSettings() {
+async function getSettings() {
   const out = Object.fromEntries(Object.entries(SETTINGS).map(([k, s]) => [k, s.value]));
-  for (const r of db.prepare('SELECT key, value FROM settings').all()) if (r.key in out) out[r.key] = r.value;
+  for (const r of await db.all('SELECT key, value FROM settings')) if (r.key in out) out[r.key] = r.value;
   return out;
 }
 
-function settingsFor(user) {
-  const all = getSettings();
+async function settingsFor(user) {
+  const all = await getSettings();
   if (user.role === 'admin') return all;
   return Object.fromEntries(Object.entries(all).filter(([k]) => SETTINGS[k].members));
 }

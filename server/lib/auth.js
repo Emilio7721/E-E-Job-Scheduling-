@@ -1,18 +1,11 @@
 const crypto = require('node:crypto');
-const fs = require('node:fs');
-const path = require('node:path');
-const { db, DATA_DIR } = require('./db');
-
-const SECRET_FILE = path.join(DATA_DIR, 'secret.key');
-if (!fs.existsSync(SECRET_FILE)) {
-  fs.writeFileSync(SECRET_FILE, crypto.randomBytes(48).toString('hex'), { mode: 0o600 });
-}
-const SECRET = fs.readFileSync(SECRET_FILE, 'utf8').trim();
+const { db } = require('./db');
 
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
 
 function sign(payload) {
-  return crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
+  if (!process.env.SESSION_SECRET) throw new Error('SESSION_SECRET is missing');
+  return crypto.createHmac('sha256', process.env.SESSION_SECRET).update(payload).digest('base64url');
 }
 
 function issueToken(userId) {
@@ -44,10 +37,10 @@ function tokenFromReq(req) {
 }
 
 // Express middleware: attaches req.user or sends 401.
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   const userId = verifyToken(tokenFromReq(req));
   if (!userId) return res.status(401).json({ error: 'Not signed in' });
-  const user = db.prepare('SELECT id, name, email, phone, role, position_id, color FROM users WHERE id = ?').get(userId);
+  const user = await db.get('SELECT id, name, email, phone, role, position_id, color FROM users WHERE id = ?', userId);
   if (!user) return res.status(401).json({ error: 'Not signed in' });
   req.user = user;
   next();
@@ -66,44 +59,51 @@ function setAuthCookie(req, res, userId) {
 }
 
 // Brute-force protection for everything a PIN unlocks: 15 wrong PINs in five
-// minutes locks that address out. Only failures count, so a busy kiosk or a
-// whole crew signing in from one venue's wifi never trips it.
+// minutes locks that address out. Every try is counted before it is checked —
+// so a flood of them at once gets no further — and a right one is given back,
+// so a busy kiosk or a whole crew on one venue's wifi never trips it.
 const WINDOW_MS = 5 * 60 * 1000;
 const MAX_FAILURES = 15;
-const failures = new Map();
 function clientIp(req) {
-  // Railway puts the real address here and overwrites anything the client sent.
-  if (process.env.RAILWAY_ENVIRONMENT && req.headers['x-real-ip']) return req.headers['x-real-ip'];
-  return req.ip || '?';
+  const ip = req.headers['cf-connecting-ip'] || '?'; // set by Cloudflare itself, whatever the visitor sent
+  // One phone or office holds a whole block of the longer (IPv6) addresses.
+  return ip.includes(':') ? ip.split(':').slice(0, 4).join(':') : ip;
 }
-function pinLockedOut(req, res) {
-  const f = failures.get(clientIp(req));
-  if (!f || Date.now() - f.ts > WINDOW_MS || f.n < MAX_FAILURES) return false;
+async function pinLockedOut(req, res) {
+  // Takes one of the places left, or none when they are all taken: being turned
+  // away is not a wrong guess. The second try is for a crew signing in at the
+  // same moment, whose places free up as soon as their PINs are accepted.
+  for (const wait of [0, 600]) {
+    if (wait) await new Promise((resolve) => { setTimeout(resolve, wait); });
+    const now = Date.now();
+    const place = await db.get(`
+      INSERT INTO pin_failures AS f (ip, n, started_ms) VALUES (?, 1, ?)
+      ON CONFLICT (ip) DO UPDATE SET
+        n = CASE WHEN f.started_ms < ? THEN 1 ELSE f.n + 1 END,
+        started_ms = CASE WHEN f.started_ms < ? THEN excluded.started_ms ELSE f.started_ms END
+      WHERE f.n < ? OR f.started_ms < ?
+      RETURNING n
+    `, clientIp(req), now, now - WINDOW_MS, now - WINDOW_MS, MAX_FAILURES, now - WINDOW_MS);
+    if (place) return false;
+  }
   res.status(429).json({ error: 'Too many attempts — wait a few minutes' });
   return true;
 }
-function pinFailed(req) {
-  const ip = clientIp(req);
-  const f = failures.get(ip);
-  if (!f || Date.now() - f.ts > WINDOW_MS) failures.set(ip, { n: 1, ts: Date.now() });
-  else f.n++;
-}
-setInterval(() => {
-  for (const [ip, f] of failures) if (Date.now() - f.ts > WINDOW_MS) failures.delete(ip);
-}, WINDOW_MS).unref();
+const pinAccepted = (req) => db.run('UPDATE pin_failures SET n = n - 1 WHERE ip = ? AND n > 0', clientIp(req));
+const forgetOldFailures = () => db.run('DELETE FROM pin_failures WHERE started_ms < ?', Date.now() - WINDOW_MS);
 
 // Re-checks the signed-in person's own PIN before something sensitive. Sends
 // the error itself and returns false when it does not match.
-function confirmPin(req, res) {
-  if (pinLockedOut(req, res)) return false;
-  const { pin } = db.prepare('SELECT pin FROM users WHERE id = ?').get(req.user.id);
-  if (String(req.body?.pin || '') === pin) return true;
-  pinFailed(req);
+async function confirmPin(req, res) {
+  if (await pinLockedOut(req, res)) return false;
+  const { pin } = await db.get('SELECT pin FROM users WHERE id = ?', req.user.id);
+  if (String(req.body?.pin || '') === pin) { await pinAccepted(req); return true; }
   res.status(403).json({ error: 'Incorrect PIN' });
   return false;
 }
+const requirePin = async (req, res, next) => { if (await confirmPin(req, res)) next(); };
 
 module.exports = {
   issueToken, verifyToken, tokenFromReq, requireAuth, requireAdmin,
-  setAuthCookie, pinLockedOut, pinFailed, confirmPin,
+  setAuthCookie, pinLockedOut, pinAccepted, confirmPin, requirePin, forgetOldFailures,
 };

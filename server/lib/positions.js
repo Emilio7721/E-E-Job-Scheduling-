@@ -1,8 +1,8 @@
 const { db } = require('./db');
 
-function cleanPositionIds(raw) {
+async function cleanPositionIds(raw) {
   if (!Array.isArray(raw)) return [];
-  const known = new Set(db.prepare('SELECT id FROM positions WHERE archived = 0').all().map((p) => p.id));
+  const known = new Set((await db.all('SELECT id FROM positions WHERE archived = 0')).map((p) => p.id));
   return [...new Set(raw.map(Number).filter((n) => known.has(n)))];
 }
 

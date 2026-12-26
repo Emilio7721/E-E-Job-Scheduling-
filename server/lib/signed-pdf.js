@@ -1,16 +1,14 @@
-const fs = require('node:fs');
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const { db } = require('./db');
 
 // Builds the signed copy: the original document with a signature page appended.
-async function buildSignedPdf(form, { signerName, typedName, signature, signedAt, shortDate, docId, contact }) {
-  const original = await fs.promises.readFile(form.doc_path);
+async function buildSignedPdf(original, form, { signerName, typedName, signature, signedAt, shortDate, docId, contact }) {
   const pdf = await PDFDocument.load(original, { ignoreEncryption: true });
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
 
   // Stamp wherever the admin placed fields on the document itself.
-  const placed = db.prepare('SELECT page, kind, x, y, w, h FROM signature_fields WHERE form_id = ? ORDER BY id').all(form.id);
+  const placed = await db.all('SELECT page, kind, x, y, w, h FROM signature_fields WHERE form_id = ? ORDER BY id', form.id);
   let sigImage = null;
   if (placed.some((f) => f.kind === 'signature') && signature) {
     try { sigImage = await pdf.embedPng(Buffer.from(signature.split(',').pop(), 'base64')); }

@@ -17,8 +17,8 @@ function shiftDaySlices(startsAt, endsAt) {
 // Returns a list of human-readable clashes for the given people. The whole
 // group is checked in one pass, so ticking through a 100-person picker costs
 // the same handful of queries as checking one name.
-function conflictsFor(userIds, startsAt, endsAt, ignoreShiftId = null) {
-  const ids = JSON.stringify(userIds.map(Number));
+async function conflictsFor(userIds, startsAt, endsAt, ignoreShiftId = null) {
+  const ids = userIds.map(Number);
   const first = (rows) => {
     const map = new Map();
     for (const r of rows) if (!map.has(r.user_id)) map.set(r.user_id, r);
@@ -26,27 +26,27 @@ function conflictsFor(userIds, startsAt, endsAt, ignoreShiftId = null) {
   };
 
   // Already working somewhere else at the same time?
-  const booked = first(db.prepare(`
+  const booked = first(await db.all(`
     SELECT a.user_id, s.title, v.name AS venue_name
     FROM shifts s
     JOIN shift_assignees a ON a.shift_id = s.id
     LEFT JOIN venues v ON v.id = s.venue_id
-    WHERE a.user_id IN (SELECT value FROM json_each(?)) AND a.status != 'declined'
+    WHERE a.user_id = ANY(?::bigint[]) AND a.status != 'declined'
       AND s.id != COALESCE(?, -1)
       AND s.starts_at < ? AND s.ends_at > ?
     ORDER BY s.starts_at
-  `).all(ids, ignoreShiftId, endsAt, startsAt));
+  `, ids, ignoreShiftId, endsAt, startsAt));
 
   // Marked unavailable for any part of it?
-  const away = first(shiftDaySlices(startsAt, endsAt).flatMap((slice) => db.prepare(`
-    SELECT user_id, date, all_day FROM unavailability
-    WHERE user_id IN (SELECT value FROM json_each(?)) AND date = ?
-      AND (all_day = 1 OR (start_min < ? AND end_min > ?))
-  `).all(ids, slice.date, slice.to, slice.from)));
+  const slices = shiftDaySlices(startsAt, endsAt);
+  const away = first(await db.all(`
+    SELECT n.user_id, n.date, n.all_day FROM unavailability n
+    JOIN unnest(?::text[], ?::int[], ?::int[]) AS s(date, from_min, to_min) ON s.date = n.date
+    WHERE n.user_id = ANY(?::bigint[]) AND (n.all_day = 1 OR (n.start_min < s.to_min AND n.end_min > s.from_min))
+    ORDER BY n.date, n.id
+  `, slices.map((s) => s.date), slices.map((s) => s.from), slices.map((s) => s.to), ids));
 
-  const names = new Map(db.prepare(
-    'SELECT id, name FROM users WHERE id IN (SELECT value FROM json_each(?))'
-  ).all(ids).map((u) => [u.id, u.name]));
+  const names = new Map((await db.all('SELECT id, name FROM users WHERE id = ANY(?::bigint[])', ids)).map((u) => [u.id, u.name]));
 
   const out = [];
   for (const userId of userIds.map(Number)) {
